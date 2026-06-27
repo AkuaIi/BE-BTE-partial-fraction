@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Batch Encryption — Mã hóa file theo lô</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="bg-layer" aria-hidden="true">
+    <div class="bg-mesh"></div>
+    <div class="bg-orb bg-orb-1"></div>
+    <div class="bg-orb bg-orb-2"></div>
+    <div class="bg-orb bg-orb-3"></div>
+    <div class="bg-noise"></div>
+  </div>
+
+  <div class="app-shell">
+    <header class="header">
+      <div class="header-inner">
+        <div class="logo">
+          <div class="logo-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M12 2L4 6v6c0 5 3.5 9.5 8 10 4.5-.5 8-5 8-10V6l-8-4z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+          </div>
+          <div>
+            <p class="eyebrow">Cryptographic File Pipeline</p>
+            <h1>Batch Encryption File System</h1>
+            <p class="subtitle">Partial Fraction · BLS12-381 · CCA-2 · NIZK · Threshold</p>
+          </div>
+        </div>
+        <div class="header-badges">
+          <span class="badge">BE</span>
+          <span class="badge">BTE</span>
+          <span class="badge accent">Hybrid AES</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="layout">
+      <div class="workflow">
+        <section class="card workflow-step" id="step-setup">
+          <div class="card-header">
+            <span class="step">1</span>
+            <div>
+              <p class="step-label">Construction 1</p>
+              <h2>Setup — Khởi tạo khóa</h2>
+            </div>
+          </div>
+          <div class="card-body grid-2">
+            <label>
+              Chế độ
+              <select id="mode">
+                <option value="be">Batch Encryption (BE)</option>
+                <option value="bte">Batch Threshold Encryption (BTE)</option>
+              </select>
+            </label>
+            <label>
+              Batch size ℓ (tối đa file/lô)
+              <input type="number" id="ell" value="8" min="1" max="32" />
+            </label>
+            <label class="bte-only hidden">
+              Số party N
+              <input type="number" id="n" value="5" min="2" max="10" />
+            </label>
+            <label class="bte-only hidden">
+              Ngưỡng t
+              <input type="number" id="t" value="3" min="2" max="10" />
+            </label>
+          </div>
+          <div class="card-actions">
+            <button class="btn primary" id="btn-setup">Chạy Setup</button>
+          </div>
+          <p class="hint" id="setup-hint">Sau Setup: <strong>tải secret_key.json</strong> (BE: giữ key; BTE: chứa key từng party).</p>
+          <div class="result" id="setup-result"></div>
+        </section>
+
+        <div class="step-connector" aria-hidden="true"></div>
+
+        <section class="card workflow-step" id="step-encrypt">
+          <div class="card-header">
+            <span class="step">2</span>
+            <div>
+              <p class="step-label">Hybrid Enc</p>
+              <h2>Enc — Mã hóa file (batch)</h2>
+            </div>
+          </div>
+          <p class="hint" id="encrypt-hint">Sau Setup: chọn <strong>1 đến ℓ file</strong> (giữ <kbd>Ctrl</kbd> trên Windows hoặc <kbd>⌘</kbd> trên Mac để chọn nhiều file cùng lúc).</p>
+          <div class="file-drop">
+            <input type="file" id="files" multiple />
+            <span class="file-drop-label">Chọn file hoặc kéo thả vào đây</span>
+          </div>
+          <p class="hint files-selected" id="files-selected"></p>
+          <div class="card-actions">
+            <button class="btn primary" id="btn-encrypt" disabled>Mã hóa batch</button>
+          </div>
+          <div class="result" id="encrypt-result"></div>
+        </section>
+
+        <div class="step-connector" aria-hidden="true"></div>
+
+        <section class="card workflow-step" id="step-predec">
+          <div class="card-header">
+            <span class="step">3</span>
+            <div>
+              <p class="step-label">PreDec</p>
+              <h2 id="predec-title">PreDec</h2>
+            </div>
+          </div>
+
+          <div id="be-predec-panel" class="panel">
+            <p class="hint">Dùng <strong>secret key</strong> + <code>encrypted_batch.json</code> → <code>sbk</code>. Copy sbk sang Bước 4.</p>
+            <div class="form-stack">
+              <label>
+                Upload encrypted_batch.json
+                <input type="file" id="pkg-predec" accept=".json" />
+              </label>
+              <label>
+                Secret key (dán nội dung secret_key.json)
+                <textarea id="secret-key-input" rows="4" placeholder='{"ell":4,"x":123...}'></textarea>
+              </label>
+              <button class="btn" id="btn-predec-manual" disabled>Tạo sbk từ secret key</button>
+              <label>
+                sbk (copy sang Bước 4)
+                <textarea id="sbk" rows="3" placeholder="sbk sau PreDec..."></textarea>
+              </label>
+            </div>
+          </div>
+
+          <div id="bte-predec-panel" class="panel hidden">
+            <p class="hint">Upload <code>encrypted_batch.json</code> + <code>secret_key.json</code> (BTE). Cùng máy có thể bỏ qua upload nếu vừa Enc xong (dùng session).</p>
+            <div class="form-stack">
+              <label>
+                Upload encrypted_batch.json
+                <input type="file" id="pkg-predec-bte" accept=".json" />
+              </label>
+              <label>
+                Secret key BTE (dán secret_key.json từ Setup)
+                <textarea id="secret-key-bte" rows="4" placeholder='{"ek":{...},"parties":[...]}'></textarea>
+              </label>
+              <button class="btn" id="btn-bte-shares" disabled>Tạo PreDec share (tất cả party)</button>
+            </div>
+            <div id="bte-shares-list" class="party-list"></div>
+          </div>
+
+          <div class="result" id="predec-result"></div>
+        </section>
+
+        <div class="step-connector" aria-hidden="true"></div>
+
+        <section class="card workflow-step" id="step-decrypt">
+          <div class="card-header">
+            <span class="step">4</span>
+            <div>
+              <p class="step-label">Dec</p>
+              <h2 id="decrypt-title">Dec</h2>
+            </div>
+          </div>
+
+          <div id="be-decrypt-panel" class="panel">
+            <p class="hint">Upload gói mã hóa + <strong>dán sbk</strong> từ Bước 3. Không cần session.</p>
+            <div class="form-stack">
+              <label>
+                Upload encrypted_batch.json
+                <input type="file" id="pkg-decrypt" accept=".json" />
+              </label>
+              <label>
+                sbk (bắt buộc)
+                <textarea id="sbk-decrypt" rows="3" placeholder="Dan sbk tu buoc 3..."></textarea>
+              </label>
+              <button class="btn success" id="btn-decrypt-manual">Giải mã &amp; tải ZIP</button>
+            </div>
+          </div>
+
+          <div id="bte-decrypt-panel" class="panel hidden">
+            <p class="hint" id="bte-decrypt-hint">Upload lại <code>encrypted_batch.json</code> + tick party hoặc dán share thủ công → giải mã ZIP.</p>
+            <div class="form-stack">
+              <label>
+                Upload encrypted_batch.json
+                <input type="file" id="pkg-decrypt-bte" accept=".json" />
+              </label>
+              <label>
+                Secret key BTE hoặc share thủ công (mỗi dòng 1 party)
+                <textarea id="secret-key-bte-dec" rows="5" placeholder="Cách 1 — secret_key.json (máy khác):
+{&quot;ek&quot;:{...},&quot;parties&quot;:[...]}
+
+Cách 2 — share thủ công (mỗi dòng 1 party):
+1:eyJ4...
+2:eyJ4...
+7:eyJ4..."></textarea>
+              </label>
+            </div>
+            <p class="hint" id="bte-decrypt-mode-hint"></p>
+            <p class="hint">Chọn party (tick bên dưới) — hoặc dán share vào ô trên, không cần tick.</p>
+            <div id="bte-party-pick" class="party-list"></div>
+            <div class="card-actions">
+              <button class="btn success" id="btn-bte-decrypt" disabled>Ghép share &amp; giải mã ZIP</button>
+            </div>
+          </div>
+
+          <div class="result" id="decrypt-result"></div>
+        </section>
+      </div>
+
+      <aside class="sidebar">
+        <section class="card info-card">
+          <div class="info-card-head">
+            <h3>Thuật toán triển khai</h3>
+            <span class="info-pill">Paper-aligned</span>
+          </div>
+          <ul class="algo-list">
+            <li><span class="algo-dot"></span><strong>Setup / Enc / PreDec / Dec</strong> — Construction 1</li>
+            <li><span class="algo-dot"></span><strong>SE-NIZK</strong> — Construction 4 (CCA-2)</li>
+            <li><span class="algo-dot"></span><strong>BTE</strong> — Construction 2 (Shamir t-of-N)</li>
+            <li><span class="algo-dot"></span><strong>Robust Combine</strong> — Construction 3</li>
+            <li><span class="algo-dot"></span><strong>File layer</strong> — AES-256-GCM + GT</li>
+          </ul>
+        </section>
+
+        <section class="card tip-card">
+          <h3>Luồng nhanh</h3>
+          <ol class="tip-list">
+            <li>Setup → tải <code>secret_key.json</code></li>
+            <li>Enc → tải <code>encrypted_batch.json</code></li>
+            <li>PreDec → sbk hoặc share</li>
+            <li>Dec → ZIP file gốc</li>
+          </ol>
+        </section>
+      </aside>
+    </main>
+
+    <footer>
+      <p>Dựa trên paper: <em>Efficient Batch Threshold Encryption Using Partial Fraction Techniques</em></p>
+      <p class="footer-meta">Boneh · Nema · Roy · Tas</p>
+    </footer>
+  </div>
+
+  <div id="share-modal" class="modal hidden" role="dialog" aria-labelledby="share-modal-title">
+    <div class="modal-backdrop" id="share-modal-backdrop"></div>
+    <div class="modal-box">
+      <h3 id="share-modal-title">PreDec share — Party <span id="share-modal-party"></span></h3>
+      <p class="hint">Format copy: <code>party_id:share</code> — dán vào ô Bước 4 (mỗi dòng 1 party).</p>
+      <textarea id="share-modal-full" class="share-modal-text" rows="6" readonly></textarea>
+      <div class="modal-actions">
+        <button type="button" class="btn" id="share-modal-copy">Copy</button>
+        <button type="button" class="btn ghost" id="share-modal-close">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
