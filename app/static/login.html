@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Đăng nhập — Batch Encryption</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css?v=7" />
+</head>
+<body class="login-page">
+  <div class="bg-layer" aria-hidden="true">
+    <div class="bg-mesh"></div>
+    <div class="bg-orb bg-orb-1"></div>
+    <div class="bg-orb bg-orb-2"></div>
+  </div>
+
+  <div class="login-shell">
+    <div class="login-hero">
+      <p class="eyebrow">Batch Encryption File System</p>
+      <h1>Mã hóa &amp; giải mã file theo lô</h1>
+      <p class="hint login-hero-lead">
+        Đăng nhập bằng <strong>tài khoản</strong> và <strong>mật khẩu</strong>.
+        Tài khoản mới đăng ký mặc định là <strong>User</strong> — Admin quản lý toàn bộ trong tab Người dùng.
+      </p>
+      <div class="role-cards">
+        <div class="role-card">
+          <span class="role-card-tag admin">Admin</span>
+          <h3>Quản trị hệ thống</h3>
+          <p>Tạo session, cấp BTE share, quản lý mọi tài khoản đăng ký.</p>
+        </div>
+        <div class="role-card">
+          <span class="role-card-tag validator">Validator</span>
+          <h3>Giữ mảnh khóa BTE</h3>
+          <p>Phê duyệt project sau khi Admin cấp share.</p>
+        </div>
+        <div class="role-card">
+          <span class="role-card-tag user">User</span>
+          <h3>Mã hóa &amp; yêu cầu giải mã</h3>
+          <p>Upload file, tải gói mã hóa, gửi yêu cầu giải mã.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="login-card card" id="auth-card">
+      <div class="auth-tabs" role="tablist">
+        <button type="button" class="auth-tab active" data-tab="login" role="tab" aria-selected="true">Đăng nhập</button>
+        <button type="button" class="auth-tab" data-tab="register" role="tab" aria-selected="false">Đăng ký</button>
+      </div>
+
+      <div id="panel-login" class="auth-panel" role="tabpanel">
+        <h2>Đăng nhập</h2>
+        <p class="hint auth-panel-lead">Nhập username và mật khẩu đã được cấp hoặc tự đăng ký.</p>
+        <form id="form-login" class="form-stack" autocomplete="on">
+          <label>Tài khoản
+            <input type="text" id="login-username" name="username" autocomplete="username" required minlength="3" placeholder="vd: demo, admin" />
+          </label>
+          <label>Mật khẩu
+            <input type="password" id="login-password" name="password" autocomplete="current-password" required minlength="6" placeholder="••••••" />
+          </label>
+          <button type="submit" class="btn primary full" id="btn-login-submit">Đăng nhập</button>
+        </form>
+      </div>
+
+      <div id="panel-register" class="auth-panel hidden" role="tabpanel" hidden>
+        <h2>Đăng ký tài khoản</h2>
+        <p class="hint auth-panel-lead">Tạo tài khoản User mới. Admin có thể đổi vai trò hoặc khóa tài khoản sau.</p>
+        <form id="form-register" class="form-stack" autocomplete="on">
+          <label>Tài khoản
+            <input type="text" id="reg-username" name="username" autocomplete="username" required minlength="3" maxlength="32" placeholder="3–32 ký tự" />
+          </label>
+          <label>Email
+            <input type="email" id="reg-email" name="email" autocomplete="email" required placeholder="you@example.com" />
+          </label>
+          <label>Mật khẩu
+            <input type="password" id="reg-password" name="password" autocomplete="new-password" required minlength="6" placeholder="Tối thiểu 6 ký tự" />
+          </label>
+          <label>Nhập lại mật khẩu
+            <input type="password" id="reg-password2" autocomplete="new-password" required minlength="6" placeholder="Nhập lại mật khẩu" />
+          </label>
+          <button type="submit" class="btn primary full" id="btn-register-submit">Tạo tài khoản</button>
+        </form>
+      </div>
+
+      <p class="auth-msg" id="auth-msg" aria-live="polite"></p>
+
+      <div class="demo-block hidden" id="already-logged">
+        <p class="hint">Đang đăng nhập: <strong id="logged-as-name"></strong> (<span id="logged-as-role"></span>)</p>
+        <div class="demo-btns">
+          <button type="button" class="btn sm primary" id="btn-continue-session">Tiếp tục</button>
+          <button type="button" class="btn sm ghost" onclick="logoutAndGoLogin(event)">Đăng xuất</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/auth-common.js?v=10"></script>
+  <script src="/static/login.js?v=10"></script>
+</body>
+</html>

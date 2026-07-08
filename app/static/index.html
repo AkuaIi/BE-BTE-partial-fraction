@@ -3,11 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Batch Encryption — Mã hóa file theo lô</title>
+  <title>Batch Encryption — Hệ thống mã hóa file</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css?v=17" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=17" />
 </head>
 <body>
   <div class="bg-layer" aria-hidden="true">
@@ -18,10 +19,10 @@
     <div class="bg-noise"></div>
   </div>
 
-  <div class="app-shell">
-    <header class="header">
+  <div class="app-shell" id="app-shell">
+    <header class="header header-compact">
       <div class="header-inner">
-        <div class="logo">
+        <div class="logo logo-compact">
           <div class="logo-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
               <path d="M12 2L4 6v6c0 5 3.5 9.5 8 10 4.5-.5 8-5 8-10V6l-8-4z"/>
@@ -29,230 +30,387 @@
             </svg>
           </div>
           <div>
-            <p class="eyebrow">Cryptographic File Pipeline</p>
-            <h1>Batch Encryption File System</h1>
-            <p class="subtitle">Partial Fraction · BLS12-381 · CCA-2 · NIZK · Threshold</p>
+            <h1>Batch Encryption</h1>
+            <p class="subtitle">Secure File Pipeline</p>
           </div>
         </div>
-        <div class="header-badges">
-          <span class="badge">BE</span>
-          <span class="badge">BTE</span>
-          <span class="badge accent">Hybrid AES</span>
+        <div class="header-user">
+          <span class="auth-role" id="auth-role-badge">…</span>
+          <span id="auth-username-display"></span>
+          <button type="button" class="btn sm ghost" id="btn-logout" onclick="logoutAndGoLogin(event)">Đăng xuất</button>
         </div>
       </div>
     </header>
 
-    <main class="layout">
-      <div class="workflow">
-        <section class="card workflow-step" id="step-setup">
-          <div class="card-header">
-            <span class="step">1</span>
-            <div>
-              <p class="step-label">Construction 1</p>
-              <h2>Setup — Khởi tạo khóa</h2>
+    <div class="role-banner" id="role-banner"></div>
+
+    <main id="main-layout">
+      <!-- ═══ ADMIN DASHBOARD ═══ -->
+      <div class="role-dashboard dash-layout" id="dashboard-admin" hidden>
+        <nav class="dash-nav" id="admin-nav">
+          <p class="dash-nav-title">Admin Console</p>
+          <button type="button" class="dash-nav-btn active" data-admin-tab="overview">
+            <span class="dash-nav-icon">◈</span> Tổng quan
+          </button>
+          <button type="button" class="dash-nav-btn" data-admin-tab="session">
+            <span class="dash-nav-icon">⬡</span> Tạo Session
+          </button>
+          <button type="button" class="dash-nav-btn" data-admin-tab="users">
+            <span class="dash-nav-icon">👤</span> Người dùng
+          </button>
+          <button type="button" class="dash-nav-btn" data-admin-tab="requests">
+            <span class="dash-nav-icon">📋</span> Yêu cầu giải mã
+          </button>
+          <button type="button" class="dash-nav-btn" data-admin-tab="bte">
+            <span class="dash-nav-icon">🔐</span> Cấp BTE Share
+          </button>
+          <button type="button" class="dash-nav-btn" data-admin-tab="audit">
+            <span class="dash-nav-icon">📜</span> Nhật ký
+          </button>
+        </nav>
+
+        <div class="dash-main">
+          <!-- Overview -->
+          <div class="dash-panel active" id="admin-tab-overview">
+            <div class="page-head">
+              <h2>Tổng quan hệ thống</h2>
+              <p>Quản trị phiên mã hóa, người dùng và yêu cầu giải mã.</p>
             </div>
-          </div>
-          <div class="card-body grid-2">
-            <label>
-              Chế độ
-              <select id="mode">
-                <option value="be">Batch Encryption (BE)</option>
-                <option value="bte">Batch Threshold Encryption (BTE)</option>
-              </select>
-            </label>
-            <label>
-              Batch size ℓ (tối đa file/lô)
-              <input type="number" id="ell" value="8" min="1" max="32" />
-            </label>
-            <label class="bte-only hidden">
-              Số party N
-              <input type="number" id="n" value="5" min="2" max="10" />
-            </label>
-            <label class="bte-only hidden">
-              Ngưỡng t
-              <input type="number" id="t" value="3" min="2" max="10" />
-            </label>
-          </div>
-          <div class="card-actions">
-            <button class="btn primary" id="btn-setup">Chạy Setup</button>
-          </div>
-          <p class="hint" id="setup-hint">Sau Setup: <strong>tải secret_key.json</strong> (BE: giữ key; BTE: chứa key từng party).</p>
-          <div class="result" id="setup-result"></div>
-        </section>
-
-        <div class="step-connector" aria-hidden="true"></div>
-
-        <section class="card workflow-step" id="step-encrypt">
-          <div class="card-header">
-            <span class="step">2</span>
-            <div>
-              <p class="step-label">Hybrid Enc</p>
-              <h2>Enc — Mã hóa file (batch)</h2>
+            <div class="stat-grid">
+              <div class="stat-card accent-purple">
+                <p class="stat-label">Phiên hoạt động</p>
+                <p class="stat-value" id="stat-sessions">0</p>
+              </div>
+              <div class="stat-card accent-cyan">
+                <p class="stat-label">Yêu cầu chờ</p>
+                <p class="stat-value" id="stat-pending-req">0</p>
+              </div>
+              <div class="stat-card accent-green">
+                <p class="stat-label">Người dùng</p>
+                <p class="stat-value" id="stat-users">0</p>
+              </div>
+              <div class="stat-card accent-gold">
+                <p class="stat-label">Validators</p>
+                <p class="stat-value" id="stat-validators">0</p>
+              </div>
             </div>
+            <section class="card">
+              <h3>Luồng làm việc</h3>
+              <ol class="tip-list" style="margin-top:0.75rem">
+                <li><strong>Tạo Session</strong> (BE hoặc BTE) → copy <code>session_id</code> gửi User</li>
+                <li>User tự mã hóa file và gửi yêu cầu giải mã</li>
+                <li><strong>BE:</strong> bạn bấm <em>Tạo sbk</em> · <strong>BTE:</strong> cấp share → Validator phê duyệt</li>
+              </ol>
+            </section>
           </div>
-          <p class="hint" id="encrypt-hint">Sau Setup: chọn <strong>1 đến ℓ file</strong> (giữ <kbd>Ctrl</kbd> trên Windows hoặc <kbd>⌘</kbd> trên Mac để chọn nhiều file cùng lúc).</p>
-          <div class="file-drop">
-            <input type="file" id="files" multiple />
-            <span class="file-drop-label">Chọn file hoặc kéo thả vào đây</span>
-          </div>
-          <p class="hint files-selected" id="files-selected"></p>
-          <div class="card-actions">
-            <button class="btn primary" id="btn-encrypt" disabled>Mã hóa batch</button>
-          </div>
-          <div class="result" id="encrypt-result"></div>
-        </section>
 
-        <div class="step-connector" aria-hidden="true"></div>
-
-        <section class="card workflow-step" id="step-predec">
-          <div class="card-header">
-            <span class="step">3</span>
-            <div>
-              <p class="step-label">PreDec</p>
-              <h2 id="predec-title">PreDec</h2>
+          <!-- Session -->
+          <div class="dash-panel" id="admin-tab-session">
+            <div class="page-head">
+              <h2>Tạo phiên mã hóa (Session)</h2>
+              <p>Chỉ cần Setup và gửi <code>session_id</code> cho User — không cần mã hóa file tại đây.</p>
             </div>
+            <section class="card session-card">
+              <div class="card-body grid-2">
+                <label>
+                  Chế độ
+                  <select id="mode">
+                    <option value="be">Batch Encryption (BE)</option>
+                    <option value="bte">Batch Threshold Encryption (BTE)</option>
+                  </select>
+                </label>
+                <label>
+                  Batch size ℓ (tối đa file/lô)
+                  <input type="number" id="ell" value="8" min="1" max="32" />
+                </label>
+                <label class="bte-only hidden">
+                  Số party N
+                  <input type="number" id="n" value="5" min="2" max="10" />
+                </label>
+                <label class="bte-only hidden">
+                  Ngưỡng t
+                  <input type="number" id="t" value="3" min="2" max="10" />
+                </label>
+              </div>
+              <div class="card-actions">
+                <button class="btn primary" id="btn-setup">Tạo Session mới</button>
+              </div>
+              <div class="result" id="setup-result"></div>
+            </section>
           </div>
 
-          <div id="be-predec-panel" class="panel">
-            <p class="hint">Dùng <strong>secret key</strong> + <code>encrypted_batch.json</code> → <code>sbk</code>. Copy sbk sang Bước 4.</p>
-            <div class="form-stack">
-              <label>
-                Upload encrypted_batch.json
-                <input type="file" id="pkg-predec" accept=".json" />
-              </label>
-              <label>
-                Secret key (dán nội dung secret_key.json)
-                <textarea id="secret-key-input" rows="4" placeholder='{"ell":4,"x":123...}'></textarea>
-              </label>
-              <button class="btn" id="btn-predec-manual" disabled>Tạo sbk từ secret key</button>
-              <label>
-                sbk (copy sang Bước 4)
-                <textarea id="sbk" rows="3" placeholder="sbk sau PreDec..."></textarea>
-              </label>
+          <!-- Users -->
+          <div class="dash-panel" id="admin-tab-users">
+            <div class="page-head" style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:1rem">
+              <div>
+                <h2>Quản lý người dùng</h2>
+                <p>Quản lý <strong>toàn bộ tài khoản</strong> — gồm user tự đăng ký và tài khoản Admin tạo. Có thể đổi vai trò, đặt lại mật khẩu hoặc vô hiệu hóa.</p>
+              </div>
+              <button type="button" class="btn primary" id="btn-open-create-user">+ Thêm người dùng</button>
             </div>
+            <section class="card">
+              <div class="data-table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Username</th>
+                      <th>Email</th>
+                      <th>Vai trò</th>
+                      <th>Party</th>
+                      <th>Trạng thái</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="admin-users-table"></tbody>
+                </table>
+              </div>
+            </section>
           </div>
 
-          <div id="bte-predec-panel" class="panel hidden">
-            <p class="hint">Upload <code>encrypted_batch.json</code> + <code>secret_key.json</code> (BTE). Cùng máy có thể bỏ qua upload nếu vừa Enc xong (dùng session).</p>
-            <div class="form-stack">
-              <label>
-                Upload encrypted_batch.json
-                <input type="file" id="pkg-predec-bte" accept=".json" />
-              </label>
-              <label>
-                Secret key BTE (dán secret_key.json từ Setup)
-                <textarea id="secret-key-bte" rows="4" placeholder='{"ek":{...},"parties":[...]}'></textarea>
-              </label>
-              <button class="btn" id="btn-bte-shares" disabled>Tạo PreDec share (tất cả party)</button>
+          <!-- Requests -->
+          <div class="dash-panel" id="admin-tab-requests">
+            <div class="page-head" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">
+              <div>
+                <h2>Yêu cầu giải mã</h2>
+                <p>BE: bấm <strong>Tạo sbk</strong> · BTE: sang tab <strong>Cấp BTE Share</strong> gán party cho Validator trước</p>
+              </div>
+              <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+                <button type="button" class="btn sm ghost btn-refresh-req">Làm mới</button>
+                <button type="button" class="btn sm danger" id="btn-purge-requests">Xóa tất cả</button>
+              </div>
             </div>
-            <div id="bte-shares-list" class="party-list"></div>
+            <section class="card">
+              <div class="request-list requests-slot" id="requests-list"></div>
+            </section>
           </div>
 
-          <div class="result" id="predec-result"></div>
-        </section>
-
-        <div class="step-connector" aria-hidden="true"></div>
-
-        <section class="card workflow-step" id="step-decrypt">
-          <div class="card-header">
-            <span class="step">4</span>
-            <div>
-              <p class="step-label">Dec</p>
-              <h2 id="decrypt-title">Dec</h2>
+          <!-- BTE -->
+          <div class="dash-panel" id="admin-tab-bte">
+            <div class="page-head">
+              <h2>Cấp party share (BTE)</h2>
+              <p>Chọn project (yêu cầu BTE) → nhập <strong>username validator</strong> → cấp share. Mỗi project cần đủ validator (theo ngưỡng t).</p>
             </div>
+            <section class="card">
+              <div class="card-header">
+                <div>
+                  <h3>Yêu cầu BTE đang chờ cấp share</h3>
+                  <p class="hint">Mỗi dòng là một yêu cầu từ User — bấm <strong>Chọn</strong> rồi gán party cho Validator.</p>
+                </div>
+                <button type="button" class="btn sm ghost" id="btn-refresh-bte-queue">Làm mới</button>
+              </div>
+              <div id="bte-assign-queue" class="bte-assign-queue"></div>
+            </section>
+            <section class="card">
+              <div class="form-stack compact" style="max-width:560px">
+                <div class="info-box" id="bte-assign-context">
+                  <p>Chưa chọn yêu cầu — bấm <strong>Chọn</strong> ở danh sách trên.</p>
+                </div>
+                <label>Project (yêu cầu giải mã)
+                  <input type="text" id="assign-project-code" readonly placeholder="Chọn yêu cầu ở trên" />
+                </label>
+                <input type="hidden" id="assign-request-id" />
+                <input type="hidden" id="assign-session-id" />
+                <label>Tên validator (username)
+                  <input type="text" id="assign-validator-username" placeholder="vd: validator, validator2" autocomplete="off" />
+                </label>
+                <p class="hint" id="assign-validator-hint">Nhập đúng username validator — party lấy từ tài khoản đó.</p>
+                <p class="hint" id="assign-party-preview"></p>
+                <button type="button" class="btn primary" id="btn-assign-party">Cấp BTE share cho validator</button>
+              </div>
+              <div class="result" id="admin-assign-result"></div>
+            </section>
           </div>
 
-          <div id="be-decrypt-panel" class="panel">
-            <p class="hint">Upload gói mã hóa + <strong>dán sbk</strong> từ Bước 3. Không cần session.</p>
-            <div class="form-stack">
-              <label>
-                Upload encrypted_batch.json
-                <input type="file" id="pkg-decrypt" accept=".json" />
-              </label>
-              <label>
-                sbk (bắt buộc)
-                <textarea id="sbk-decrypt" rows="3" placeholder="Dan sbk tu buoc 3..."></textarea>
-              </label>
-              <button class="btn success" id="btn-decrypt-manual">Giải mã &amp; tải ZIP</button>
+          <!-- Audit -->
+          <div class="dash-panel" id="admin-tab-audit">
+            <div class="page-head" style="display:flex;justify-content:space-between;align-items:center">
+              <div>
+                <h2>Nhật ký kiểm toán</h2>
+                <p>Lịch sử đăng nhập, mã hóa, phê duyệt, cấp quyền…</p>
+              </div>
+              <button type="button" class="btn sm ghost" id="btn-refresh-audit">Làm mới</button>
             </div>
+            <section class="card">
+              <div id="audit-log-list" class="request-list audit-log-list"></div>
+            </section>
           </div>
-
-          <div id="bte-decrypt-panel" class="panel hidden">
-            <p class="hint" id="bte-decrypt-hint">Upload lại <code>encrypted_batch.json</code> + tick party hoặc dán share thủ công → giải mã ZIP.</p>
-            <div class="form-stack">
-              <label>
-                Upload encrypted_batch.json
-                <input type="file" id="pkg-decrypt-bte" accept=".json" />
-              </label>
-              <label>
-                Secret key BTE hoặc share thủ công (mỗi dòng 1 party)
-                <textarea id="secret-key-bte-dec" rows="5" placeholder="Cách 1 — secret_key.json (máy khác):
-{&quot;ek&quot;:{...},&quot;parties&quot;:[...]}
-
-Cách 2 — share thủ công (mỗi dòng 1 party):
-1:eyJ4...
-2:eyJ4...
-7:eyJ4..."></textarea>
-              </label>
-            </div>
-            <p class="hint" id="bte-decrypt-mode-hint"></p>
-            <p class="hint">Chọn party (tick bên dưới) — hoặc dán share vào ô trên, không cần tick.</p>
-            <div id="bte-party-pick" class="party-list"></div>
-            <div class="card-actions">
-              <button class="btn success" id="btn-bte-decrypt" disabled>Ghép share &amp; giải mã ZIP</button>
-            </div>
-          </div>
-
-          <div class="result" id="decrypt-result"></div>
-        </section>
+        </div>
       </div>
 
-      <aside class="sidebar">
-        <section class="card info-card">
-          <div class="info-card-head">
-            <h3>Thuật toán triển khai</h3>
-            <span class="info-pill">Paper-aligned</span>
-          </div>
-          <ul class="algo-list">
-            <li><span class="algo-dot"></span><strong>Setup / Enc / PreDec / Dec</strong> — Construction 1</li>
-            <li><span class="algo-dot"></span><strong>SE-NIZK</strong> — Construction 4 (CCA-2)</li>
-            <li><span class="algo-dot"></span><strong>BTE</strong> — Construction 2 (Shamir t-of-N)</li>
-            <li><span class="algo-dot"></span><strong>Robust Combine</strong> — Construction 3</li>
-            <li><span class="algo-dot"></span><strong>File layer</strong> — AES-256-GCM + GT</li>
-          </ul>
-        </section>
+      <!-- ═══ VALIDATOR DASHBOARD ═══ -->
+      <div class="role-dashboard dash-layout single-col" id="dashboard-validator" hidden>
+        <div class="dash-main">
+          <section class="card dash-hero validator-hero dash-hero-compact">
+            <p class="step-label">Validator Console</p>
+            <h2>Phê duyệt yêu cầu giải mã</h2>
+            <p class="hint">Bạn giữ mảnh khóa BTE — party <strong id="validator-party-label">—</strong></p>
+            <span class="validator-badge">🔑 Threshold Share Holder</span>
+          </section>
 
-        <section class="card tip-card">
-          <h3>Luồng nhanh</h3>
-          <ol class="tip-list">
-            <li>Setup → tải <code>secret_key.json</code></li>
-            <li>Enc → tải <code>encrypted_batch.json</code></li>
-            <li>PreDec → sbk hoặc share</li>
-            <li>Dec → ZIP file gốc</li>
-          </ol>
-        </section>
-      </aside>
+          <div class="stat-grid" style="grid-template-columns:repeat(2,1fr)">
+            <div class="stat-card accent-cyan">
+              <p class="stat-label">Chờ phê duyệt</p>
+              <p class="stat-value" id="stat-validator-pending">0</p>
+            </div>
+            <div class="stat-card accent-green">
+              <p class="stat-label">Đã phê duyệt</p>
+              <p class="stat-value" id="stat-validator-done">0</p>
+            </div>
+          </div>
+
+          <section class="card" id="validator-shares-panel">
+            <div class="card-header">
+              <div>
+                <h2>Quản lý BTE Share</h2>
+                <p class="hint">Mỗi dòng là một <strong>project</strong> (mã yêu cầu) Admin đã cấp cho bạn. Chỉ phê duyệt đúng project được giao.</p>
+              </div>
+              <button type="button" class="btn sm ghost" id="btn-refresh-validator-shares">Làm mới</button>
+            </div>
+            <div id="validator-shares-list" class="validator-shares-list"></div>
+            <div id="validator-share-detail" class="validator-share-detail info-box">
+              <p class="hint">Bấm một project ở trên để xem chi tiết và thao tác.</p>
+            </div>
+          </section>
+
+          <section class="card panel-requests">
+            <div class="card-header">
+              <div>
+                <h2>Yêu cầu chờ phê duyệt</h2>
+                <p class="hint">Chỉ hiện project bạn đã được Admin cấp share. Bấm <strong>Phê duyệt project</strong> để nộp share.</p>
+              </div>
+              <button type="button" class="btn sm ghost btn-refresh-req">Làm mới</button>
+            </div>
+            <div class="request-list requests-slot approval-grid"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ═══ USER DASHBOARD ═══ -->
+      <div class="role-dashboard dash-layout single-col" id="dashboard-user" hidden>
+        <div class="dash-main">
+          <section class="card dash-hero user-hero dash-hero-compact">
+            <p class="step-label">User Portal</p>
+            <h2>Mã hóa &amp; quản lý dữ liệu</h2>
+            <p class="hint">
+              <strong>Bước 1–2:</strong> Mã hóa → tải <em>gói mã hóa</em> về giữ.<br />
+              <strong>Bước 3–4:</strong> Upload lại gói đó → xin giải mã → nhận file gốc.
+            </p>
+          </section>
+
+          <div class="wizard-steps">
+            <div class="wizard-step-item active" id="wiz-1"><span class="num">1</span>Session</div>
+            <div class="wizard-step-item" id="wiz-2"><span class="num">2</span>Mã hóa &amp; tải gói</div>
+            <div class="wizard-step-item" id="wiz-3"><span class="num">3</span>Yêu cầu giải mã</div>
+            <div class="wizard-step-item" id="wiz-4"><span class="num">4</span>Nhận file gốc</div>
+          </div>
+
+          <section class="card" id="user-encrypt-card">
+            <h2 style="margin-bottom:0.35rem;font-size:1.15rem">① Mã hóa file</h2>
+            <p class="hint" style="margin-bottom:1rem">
+              Upload file cần bảo vệ. Sau mã hóa bạn nhận <strong>gói ciphertext</strong> — đó là sản phẩm để lưu/chuyển, không phải file gốc.
+              Nên dùng <strong>file mẫu</strong> khi thử nghiệm.
+            </p>
+            <div id="user-session-wrap" class="form-stack compact" style="margin-bottom:1.25rem">
+              <label>
+                Session ID (Admin cung cấp)
+                <input type="text" id="user-session-id" placeholder="dán session_id..." />
+              </label>
+              <button type="button" class="btn sm primary" id="btn-use-session">Xác nhận session</button>
+              <p class="hint" id="user-session-status"></p>
+            </div>
+
+            <div class="upload-zone">
+              <input type="file" id="files" multiple />
+              <div class="upload-icon">📁</div>
+              <p><strong>Kéo thả hoặc bấm để chọn file</strong></p>
+              <p class="hint">Tối đa ℓ file theo session · hoặc dùng file mẫu bên dưới</p>
+            </div>
+            <p class="hint files-selected" id="files-selected" style="margin-top:0.75rem"></p>
+
+            <div class="card-actions" style="margin-top:0.75rem;flex-wrap:wrap">
+              <button type="button" class="btn sm ghost" id="btn-demo-file">Dùng file mẫu</button>
+            </div>
+
+            <div class="card-actions" style="margin-top:1rem">
+              <button class="btn primary" id="btn-encrypt" disabled>Mã hóa batch</button>
+            </div>
+            <div class="result" id="encrypt-result"></div>
+          </section>
+
+          <section class="card" id="user-decrypt-card">
+            <h2 style="margin-bottom:0.35rem;font-size:1.15rem">② Yêu cầu giải mã</h2>
+            <p class="hint" style="margin-bottom:1rem">
+              Khi cần đọc lại file gốc: <strong>upload gói mã hóa</strong> đã tải ở bước ① → gửi yêu cầu → chờ Admin/Validator phê duyệt.
+            </p>
+            <div class="form-stack compact" style="margin-bottom:1rem">
+              <label>
+                Session ID
+                <input type="text" id="decrypt-session-id" placeholder="tự điền nếu gói có gắn session_id" />
+              </label>
+            </div>
+            <div class="upload-zone upload-zone-compact">
+              <input type="file" id="encrypted-package-file" accept=".json,application/json" />
+              <div class="upload-icon">🔒</div>
+              <p><strong>Upload gói mã hóa</strong> (<code>encrypted_batch.json</code>)</p>
+              <p class="hint">File đã tải về sau bước mã hóa — không phải file gốc</p>
+            </div>
+            <p class="hint" id="package-upload-status" style="margin-top:0.75rem"></p>
+            <div class="card-actions" style="margin-top:1rem">
+              <button class="btn success" id="btn-create-request" disabled>Gửi yêu cầu giải mã</button>
+            </div>
+            <div class="result" id="decrypt-request-result"></div>
+          </section>
+
+          <section class="card panel-requests">
+            <div class="card-header">
+              <div>
+                <h2>Yêu cầu của tôi</h2>
+                <p class="hint">Theo dõi trạng thái giải mã</p>
+              </div>
+              <button type="button" class="btn sm ghost btn-refresh-req">Làm mới</button>
+            </div>
+            <div class="request-list requests-slot"></div>
+          </section>
+        </div>
+      </div>
     </main>
 
     <footer>
-      <p>Dựa trên paper: <em>Efficient Batch Threshold Encryption Using Partial Fraction Techniques</em></p>
-      <p class="footer-meta">Boneh · Nema · Roy · Tas</p>
+      <p>Batch Threshold Encryption · Hybrid AES-256-GCM</p>
     </footer>
   </div>
 
-  <div id="share-modal" class="modal hidden" role="dialog" aria-labelledby="share-modal-title">
-    <div class="modal-backdrop" id="share-modal-backdrop"></div>
-    <div class="modal-box">
-      <h3 id="share-modal-title">PreDec share — Party <span id="share-modal-party"></span></h3>
-      <p class="hint">Format copy: <code>party_id:share</code> — dán vào ô Bước 4 (mỗi dòng 1 party).</p>
-      <textarea id="share-modal-full" class="share-modal-text" rows="6" readonly></textarea>
+  <!-- Modal: User CRUD -->
+  <div id="user-modal" class="modal hidden" role="dialog">
+    <div class="modal-backdrop" id="user-modal-backdrop"></div>
+    <div class="modal-box wide">
+      <h3 id="user-modal-title">Thêm người dùng</h3>
+      <div class="form-row" style="margin:1rem 0">
+        <label>Username <input type="text" id="modal-user-name" /></label>
+        <label>Email <input type="email" id="modal-user-email" /></label>
+        <label>Mật khẩu <input type="password" id="modal-user-pass" placeholder="≥ 6 ký tự" /></label>
+        <label>Vai trò
+          <select id="modal-user-role">
+            <option value="user">User</option>
+            <option value="validator">Validator</option>
+          </select>
+        </label>
+        <label id="modal-party-wrap">Party ID (validator)
+          <input type="number" id="modal-user-party" min="1" value="1" />
+        </label>
+        <label id="modal-active-wrap" class="hidden">
+          <input type="checkbox" id="modal-user-active" checked /> Tài khoản hoạt động
+        </label>
+      </div>
       <div class="modal-actions">
-        <button type="button" class="btn" id="share-modal-copy">Copy</button>
-        <button type="button" class="btn ghost" id="share-modal-close">Đóng</button>
+        <button type="button" class="btn ghost" id="user-modal-cancel">Hủy</button>
+        <button type="button" class="btn primary" id="user-modal-save">Lưu</button>
       </div>
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/auth-common.js?v=15"></script>
+  <script src="/static/validator-keys.js?v=16"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 </html>

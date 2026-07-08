@@ -5,14 +5,34 @@ from __future__ import annotations
 import base64
 import json
 import os
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, Response
-from fastapi.staticfiles import StaticFiles
+# Cho phép chạy trực tiếp `python app/main.py`: thêm thư mục gốc dự án vào sys.path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+
+from app.admin_routes import router as admin_router
+from app.audit_routes import router as audit_router
+from app.auth.bootstrap import seed_default_accounts
+from app.auth.database import init_db
+from app.auth.deps import get_current_user, require_permission
+from app.auth.middleware import JWTAuthMiddleware
+from app.auth.models import Role, UserRecord
+from app.auth.rbac import Permission
+from app.auth.routes import router as auth_router
+from app.keys.routes import router as keys_router
+from app.requests.database import init_requests_db
+from app.requests.routes import router as requests_router
+from app.storage import audit as audit_db
+from app.storage import batches as batch_db
+from app.storage.schema import init_storage_schema
+from app.websocket_hub import hub, user_id_from_token
 from core.batch_encryption import BEKeys, pre_dec
 from core.batch_threshold import BTEPartyKey, BTEPublic, bte_encrypt
 from core.file_crypto import (
@@ -29,11 +49,28 @@ from core.file_crypto import (
     threshold_decrypt_from_shares,
 )
 
-app = FastAPI(title="Batch Encryption File System", version="1.0.0")
+app = FastAPI(title="Batch Encryption File System", version="2.0.0")
 
 STATIC_DIR = Path(__file__).parent / "static"
 DATA_DIR = Path(__file__).parent.parent / "data"
 DATA_DIR.mkdir(exist_ok=True)
+
+app.add_middleware(JWTAuthMiddleware)
+app.include_router(auth_router)
+app.include_router(requests_router)
+app.include_router(admin_router)
+app.include_router(keys_router)
+app.include_router(audit_router)
+
+
+@app.on_event("startup")
+async def on_startup() -> None:
+    init_db()
+    init_requests_db()
+    init_storage_schema()
+    seed_default_accounts()
+
+from fastapi.staticfiles import StaticFiles
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -41,9 +78,121 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 _sessions: dict[str, dict] = {}
 
 
-@app.get("/", response_class=HTMLResponse)
-async def index():
+def _persist_session(session_id: str, sess: dict) -> None:
+    """Lưu snapshot session ra đĩa — User vẫn Enc/Gửi yêu cầu khi RAM mất."""
+    snapshot = {
+        "mode": sess["mode"],
+        "public": sess["public"],
+        "secret": sess["secret"],
+        "owner_id": sess.get("owner_id"),
+        "package_path": sess.get("package_path"),
+    }
+    (DATA_DIR / f"{session_id}_session.json").write_text(
+        json.dumps(snapshot, indent=2), encoding="utf-8"
+    )
+    (DATA_DIR / f"{session_id}_secret.json").write_text(
+        json.dumps(sess["secret"], indent=2), encoding="utf-8"
+    )
+
+
+def discover_session_ids() -> list[str]:
+    """Tất cả session_id có trên RAM hoặc đĩa."""
+    ids: set[str] = set(_sessions.keys())
+    if DATA_DIR.is_dir():
+        for path in DATA_DIR.glob("*_session.json"):
+            ids.add(path.name.replace("_session.json", ""))
+        for path in DATA_DIR.glob("*_secret.json"):
+            ids.add(path.name.replace("_secret.json", ""))
+    return sorted(ids)
+
+
+def restore_session(session_id: str) -> dict | None:
+    sid = (session_id or "").strip()
+    if not sid:
+        return None
+    if sid in _sessions:
+        return _sessions[sid]
+    path = DATA_DIR / f"{sid}_session.json"
+    if path.is_file():
+        sess = json.loads(path.read_text(encoding="utf-8"))
+        _sessions[sid] = sess
+        return sess
+    return _restore_session_legacy(sid)
+
+
+def _restore_session_legacy(sid: str) -> dict | None:
+    """Khôi phục session cũ chỉ có secret.json + encrypted.json."""
+    secret_path = DATA_DIR / f"{sid}_secret.json"
+    if not secret_path.is_file():
+        return None
+    secret = json.loads(secret_path.read_text(encoding="utf-8"))
+    enc_path = DATA_DIR / f"{sid}_encrypted.json"
+    if isinstance(secret.get("parties"), list):
+        sess: dict = {"secret": secret, "owner_id": None, "mode": "bte"}
+    else:
+        sess = {"secret": secret, "owner_id": None, "mode": "be"}
+    if enc_path.is_file():
+        pkg = json.loads(enc_path.read_text(encoding="utf-8"))
+        sess["mode"] = pkg.get("mode", "be")
+        sess["package_path"] = str(enc_path)
+        if sess["mode"] == "be":
+            sess["public"] = pkg.get("public_keys", {}).get("ek", secret)
+        else:
+            sess["public"] = {
+                "ell": pkg.get("ell", 8),
+                "n": pkg.get("public_keys", {}).get("n"),
+                "t": pkg.get("public_keys", {}).get("t"),
+                "ek": pkg.get("public_keys", {}).get("ek"),
+                "vk": pkg.get("public_keys", {}).get("vk"),
+            }
+    else:
+        sess["public"] = secret
+    _sessions[sid] = sess
+    _persist_session(sid, sess)
+    return sess
+
+
+def _persist_session_secret(session_id: str, secret: dict) -> None:
+    path = DATA_DIR / f"{session_id}_secret.json"
+    path.write_text(json.dumps(secret, indent=2), encoding="utf-8")
+
+
+@app.get("/")
+async def root():
+    return RedirectResponse("/login")
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page():
+    return (STATIC_DIR / "login.html").read_text(encoding="utf-8")
+
+
+@app.get("/app", response_class=HTMLResponse)
+async def app_page():
     return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+
+
+@app.websocket("/ws/notifications")
+async def ws_notifications(websocket: WebSocket, token: str = Query(...)):
+    uid = user_id_from_token(token)
+    if not uid:
+        await websocket.close(code=4401)
+        return
+    await hub.connect(websocket, uid)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        hub.disconnect(websocket, uid)
+
+
+@app.get("/api/batches")
+async def api_list_batches(user: UserRecord = Depends(get_current_user)):
+    if user.role == Role.ADMIN:
+        items = batch_db.list_all_batches()
+    else:
+        items = batch_db.list_batches_for_user(user.id)
+    return {"batches": [b.to_dict() for b in items]}
 
 
 @app.post("/api/setup")
@@ -52,6 +201,7 @@ async def api_setup(
     mode: str = Form("be"),
     n: int = Form(5),
     t: int = Form(3),
+    user: UserRecord = Depends(require_permission(Permission.SETUP)),
 ):
     if ell < 1 or ell > 32:
         raise HTTPException(400, "ell phải từ 1 đến 32")
@@ -69,7 +219,18 @@ async def api_setup(
                 "ek": sec.ek.to_dict(),
                 "parties": [p.to_dict() for p in sec.parties],
             },
+            "owner_id": user.id,
         }
+        _persist_session(sid, _sessions[sid])
+        audit_db.log_audit(
+            "crypto.setup",
+            actor_id=user.id,
+            actor_username=user.username,
+            actor_role=user.role.value,
+            target_type="session",
+            target_id=sid,
+            details={"mode": "bte", "ell": ell, "n": n, "t": t},
+        )
         return {
             "session_id": sid,
             "mode": "bte",
@@ -83,7 +244,22 @@ async def api_setup(
 
     ek_pub, ek_sec = setup(ell)
     sid = os.urandom(8).hex()
-    _sessions[sid] = {"mode": "be", "public": ek_pub.to_dict(), "secret": ek_sec.to_dict()}
+    _sessions[sid] = {
+        "mode": "be",
+        "public": ek_pub.to_dict(),
+        "secret": ek_sec.to_dict(),
+        "owner_id": user.id,
+    }
+    _persist_session(sid, _sessions[sid])
+    audit_db.log_audit(
+        "crypto.setup",
+        actor_id=user.id,
+        actor_username=user.username,
+        actor_role=user.role.value,
+        target_type="session",
+        target_id=sid,
+        details={"mode": "be", "ell": ell},
+    )
     return {
         "session_id": sid,
         "mode": "be",
@@ -93,14 +269,38 @@ async def api_setup(
     }
 
 
+@app.get("/api/session/{session_id}/check")
+async def api_check_session(
+    session_id: str,
+    _: UserRecord = Depends(get_current_user),
+):
+    """User kiểm tra session_id còn hợp lệ trước khi mã hóa."""
+    sid = session_id.strip()
+    sess = restore_session(sid)
+    if not sess:
+        raise HTTPException(404, "Session không tồn tại — nhờ Admin tạo lại")
+    pkg_path = DATA_DIR / f"{sid}_encrypted.json"
+    batch = batch_db.get_batch_by_session(sid)
+    has_pkg = bool(sess.get("package_path")) or pkg_path.is_file() or batch
+    return {
+        "ok": True,
+        "session_id": sid,
+        "mode": sess.get("mode"),
+        "ell": sess.get("public", {}).get("ell"),
+        "has_package": bool(has_pkg),
+    }
+
+
 @app.post("/api/encrypt")
 async def api_encrypt(
     session_id: str = Form(...),
     files: list[UploadFile] = File(...),
+    user: UserRecord = Depends(require_permission(Permission.ENCRYPT)),
 ):
-    sess = _sessions.get(session_id)
+    sid = session_id.strip()
+    sess = restore_session(sid)
     if not sess:
-        raise HTTPException(404, "Session không tồn tại — hãy Setup lại")
+        raise HTTPException(404, "Session không tồn tại — nhờ Admin tạo session mới")
 
     file_data: list[tuple[str, bytes]] = []
     for f in files:
@@ -146,20 +346,53 @@ async def api_encrypt(
         ek_sec = BEKeys.from_dict(sess["secret"])
         pkg, _ = batch_encrypt_files(file_data, ell=ek_pub.ell, ek_pub=ek_pub, ek_sec=ek_sec)
 
-    pkg_path = DATA_DIR / f"{session_id}_encrypted.json"
-    pkg_path.write_text(json.dumps(pkg.to_dict(), indent=2), encoding="utf-8")
+    pkg_dict = pkg.to_dict()
+    pkg_dict["session_id"] = sid
+    pkg_path = DATA_DIR / f"{sid}_encrypted.json"
+    pkg_path.write_text(json.dumps(pkg_dict, indent=2), encoding="utf-8")
     sess["package_path"] = str(pkg_path)
+    _persist_session(sid, sess)
+
+    ell_val = pkg.ell
+    n_par = pkg.public_keys.get("n") if pkg.mode == "bte" else None
+    t_thr = pkg.public_keys.get("t") if pkg.mode == "bte" else None
+    batch_db.register_batch(
+        session_id=sid,
+        owner_id=user.id,
+        mode=pkg.mode,
+        ell=ell_val,
+        package_path=pkg_path,
+        file_count=len(file_data),
+        n_parties=n_par,
+        t_threshold=t_thr,
+    )
+    audit_db.log_audit(
+        "crypto.encrypt",
+        actor_id=user.id,
+        actor_username=user.username,
+        actor_role=user.role.value,
+        target_type="encrypted_batch",
+        target_id=sid,
+        details={
+            "file_count": len(file_data),
+            "mode": pkg.mode,
+            "filenames": [n for n, _ in file_data],
+        },
+    )
 
     return {
         "ok": True,
         "files_encrypted": len(file_data),
         "package": pkg.to_dict(),
-        "download_url": f"/api/download/{session_id}",
+        "download_url": f"/api/download/{sid}",
     }
 
 
 @app.post("/api/predec")
-async def api_predec(session_id: str = Form(...)):
+async def api_predec(
+    session_id: str = Form(...),
+    user: UserRecord = Depends(require_permission(Permission.PREDEC)),
+):
     sess = _sessions.get(session_id)
     if not sess or "package_path" not in sess:
         raise HTTPException(404, "Chưa có gói mã hóa")
@@ -167,6 +400,8 @@ async def api_predec(session_id: str = Form(...)):
     pkg = BatchFilePackage.from_dict(json.loads(Path(sess["package_path"]).read_text(encoding="utf-8")))
 
     if sess["mode"] == "be":
+        if user.role == Role.VALIDATOR:
+            raise HTTPException(403, "Validator chỉ tạo PreDec share cho BTE")
         sk = BEKeys.from_dict(sess["secret"])
         cts = all_batch_ciphertexts(pkg)
         sbk = pre_dec(sk, cts)
@@ -180,6 +415,29 @@ async def api_predec(session_id: str = Form(...)):
     cts = all_batch_ciphertexts(pkg)
     t_need = pkg.public_keys.get("t", sess["public"].get("t", 3))
     n_total = pkg.public_keys.get("n", sess["public"].get("n", 5))
+
+    if user.role == Role.VALIDATOR:
+        pid = user.party_id
+        if not pid:
+            raise HTTPException(400, "Validator chưa có party_id")
+        ek_sum = BEKeys.from_dict(pkg.public_keys["ek"]).ek_sum
+        if user.party_key_json:
+            party = _validator_party_key(user)
+            item = _bte_share_for_party(pkg, party, ek_sum)
+        else:
+            pmap = {p["party_id"]: BTEPartyKey.from_dict(p) for p in sess["secret"]["parties"]}
+            if pid not in pmap:
+                raise HTTPException(400, f"Party {pid} không có trong session")
+            item = _bte_share_for_party(pkg, pmap[pid], ek_sum)
+        if not item:
+            raise HTTPException(400, "Không tạo được share cho party của bạn")
+        return {
+            "shares": [item],
+            "count": 1,
+            "t": t_need,
+            "n": n_total,
+            "hint": f"Share party {pid} — gửi cho user để ghép giải mã",
+        }
 
     shares = []
     for pdict in sess["secret"]["parties"]:
@@ -195,13 +453,13 @@ async def api_predec(session_id: str = Form(...)):
         "hint": f"Chon it nhat {t_need} party o Buoc 4 de giai ma",
     }
 
-
 @app.post("/api/decrypt")
 async def api_decrypt(
     session_id: str = Form(...),
     sbk: str = Form(""),
     party_ids: str = Form(""),
     shares: str = Form(""),
+    user: UserRecord = Depends(require_permission(Permission.DECRYPT)),
 ):
     sess = _sessions.get(session_id)
     if not sess or "package_path" not in sess:
@@ -211,10 +469,25 @@ async def api_decrypt(
 
     try:
         if sess["mode"] == "be":
-            sk = BEKeys.from_dict(sess["secret"])
-            decrypted = batch_decrypt_files(pkg, sk, sbk=sbk or None)
+            if user.role == Role.USER:
+                sbk_clean = sbk.strip()
+                if not sbk_clean:
+                    raise HTTPException(400, "User cần sbk từ admin/validator (Bước 3)")
+                decrypted = batch_decrypt_files(pkg, sk=None, sbk=sbk_clean)
+            else:
+                sk = BEKeys.from_dict(sess["secret"])
+                decrypted = batch_decrypt_files(pkg, sk, sbk=sbk or None)
         else:
-            if shares.strip():
+            if user.role == Role.USER:
+                if not shares.strip():
+                    raise HTTPException(
+                        400,
+                        "User cần share từ validator — dán vào ô share thủ công (party_id:share)",
+                    )
+                ids, share_strings = _parse_manual_share_lines(shares)
+                _require_bte_threshold(pkg, len(ids))
+                decrypted = threshold_decrypt_from_shares(pkg, ids, share_strings)
+            elif shares.strip():
                 ids, share_strings = _parse_manual_share_lines(shares)
                 _require_bte_threshold(pkg, len(ids))
                 decrypted = threshold_decrypt_from_shares(pkg, ids, share_strings)
@@ -230,6 +503,8 @@ async def api_decrypt(
                         raise HTTPException(400, f"Party {pid} khong ton tai")
                     parties.append((pid, pmap[pid]))
                 decrypted = threshold_decrypt_files(pkg, parties, ids)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -252,7 +527,10 @@ async def api_decrypt(
 
 
 @app.get("/api/export-secret/{session_id}")
-async def export_secret(session_id: str):
+async def export_secret(
+    session_id: str,
+    _: UserRecord = Depends(require_permission(Permission.EXPORT_SECRET)),
+):
     """Tải secret key — LƯU FILE NÀY để giải mã thủ công sau."""
     sess = _sessions.get(session_id)
     if not sess:
@@ -266,8 +544,11 @@ async def export_secret(session_id: str):
 async def api_predec_manual(
     package: UploadFile = File(...),
     secret_key: str = Form(...),
+    user: UserRecord = Depends(require_permission(Permission.PREDEC)),
 ):
     """Nhập secret key tay + gói encrypted_batch.json → trả sbk (copy thủ công)."""
+    if user.role == Role.VALIDATOR:
+        raise HTTPException(403, "Validator chỉ tạo PreDec share cho BTE")
     try:
         pkg = load_package_json(await package.read())
         if pkg.mode != "be":
@@ -285,6 +566,7 @@ async def api_predec_manual(
 async def api_decrypt_manual(
     package: UploadFile = File(...),
     sbk: str = Form(...),
+    _: UserRecord = Depends(require_permission(Permission.DECRYPT)),
 ):
     """Upload encrypted_batch.json + nhập sbk tay → giải mã (không cần session)."""
     try:
@@ -314,7 +596,10 @@ async def api_decrypt_manual(
 
 
 @app.get("/api/download-manual/{out_id}")
-async def download_manual(out_id: str):
+async def download_manual(
+    out_id: str,
+    _: UserRecord = Depends(require_permission(Permission.DECRYPT)),
+):
     path = DATA_DIR / f"manual_{out_id}_decrypted.zip"
     if not path.exists():
         raise HTTPException(404)
@@ -353,6 +638,27 @@ def _require_bte_threshold(pkg: BatchFilePackage, got: int) -> None:
         )
 
 
+def _bte_share_for_party(pkg: BatchFilePackage, party: BTEPartyKey, ek_sum: str) -> dict | None:
+    from core.batch_threshold import pre_dec_share
+
+    cts = all_batch_ciphertexts(pkg)
+    s = pre_dec_share(ek_sum, party, cts)
+    if s:
+        return {"party_id": party.party_id, "share": s}
+    return None
+
+
+def _validator_party_key(user: UserRecord) -> BTEPartyKey:
+    if user.role != Role.VALIDATOR:
+        raise HTTPException(403, "Chỉ validator mới dùng party key riêng")
+    if not user.party_id or not user.party_key_json:
+        raise HTTPException(400, "Validator chưa được admin gán party_id và party_key")
+    party = BTEPartyKey.from_dict(json.loads(user.party_key_json))
+    if party.party_id != user.party_id:
+        raise HTTPException(400, "party_key không khớp party_id của validator")
+    return party
+
+
 def _bte_secret_from_json(secret_key: str) -> dict:
     data = json.loads(secret_key)
     if "parties" not in data:
@@ -383,14 +689,33 @@ def _bte_predec_shares(pkg: BatchFilePackage, secret_data: dict) -> list[dict]:
 @app.post("/api/predec-bte-manual")
 async def api_predec_bte_manual(
     package: UploadFile = File(...),
-    secret_key: str = Form(...),
+    secret_key: str = Form(""),
+    user: UserRecord = Depends(require_permission(Permission.PREDEC)),
 ):
     """Upload encrypted_batch.json + secret_key BTE → PreDec share từng party."""
     try:
         pkg = load_package_json(await package.read())
+        t_need = pkg.public_keys.get("t", 3)
+        n_total = pkg.public_keys.get("n", 5)
+
+        if user.role == Role.VALIDATOR:
+            party = _validator_party_key(user)
+            ek_sum = BEKeys.from_dict(pkg.public_keys["ek"]).ek_sum
+            item = _bte_share_for_party(pkg, party, ek_sum)
+            if not item:
+                raise ValueError("Không tạo được share — kiểm tra gói mã hóa và party key")
+            return {
+                "shares": [item],
+                "count": 1,
+                "t": t_need,
+                "n": n_total,
+                "hint": f"Share party {party.party_id} — gửi cho user",
+            }
+
+        if not secret_key.strip():
+            raise ValueError("Admin cần dán secret_key.json (BTE)")
         secret_data = _bte_secret_from_json(secret_key)
         shares = _bte_predec_shares(pkg, secret_data)
-        t_need = pkg.public_keys.get("t", 3)
         n_total = pkg.public_keys.get("n", len(shares))
         return {
             "shares": shares,
@@ -408,6 +733,7 @@ async def api_decrypt_bte_manual(
     secret_key: str = Form(""),
     party_ids: str = Form(""),
     manual_shares: str = Form(""),
+    user: UserRecord = Depends(require_permission(Permission.DECRYPT)),
 ):
     """Upload encrypted_batch.json + (secret_key + party_ids) hoặc share thủ công → ZIP."""
     try:
@@ -418,6 +744,11 @@ async def api_decrypt_bte_manual(
             _require_bte_threshold(pkg, len(ids))
             decrypted = threshold_decrypt_from_shares(pkg, ids, share_strings)
         elif secret_key.strip() and party_ids.strip():
+            if user.role != Role.ADMIN:
+                raise HTTPException(
+                    403,
+                    "Chỉ admin dùng full secret_key — user dán share từ validator",
+                )
             secret_data = _bte_secret_from_json(secret_key)
             ids = [int(x) for x in party_ids.split(",") if x.strip()]
             _require_bte_threshold(pkg, len(ids))
@@ -432,6 +763,8 @@ async def api_decrypt_bte_manual(
             raise ValueError(
                 "Dan share thu cong (moi dong: party_id:share) hoac secret_key + chon party"
             )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -449,7 +782,10 @@ async def api_decrypt_bte_manual(
 
 
 @app.get("/api/download/{session_id}")
-async def download_encrypted(session_id: str):
+async def download_encrypted(
+    session_id: str,
+    _: UserRecord = Depends(require_permission(Permission.ENCRYPT)),
+):
     path = DATA_DIR / f"{session_id}_encrypted.json"
     if not path.exists():
         raise HTTPException(404)
@@ -457,7 +793,10 @@ async def download_encrypted(session_id: str):
 
 
 @app.get("/api/download-decrypted/{session_id}")
-async def download_decrypted(session_id: str):
+async def download_decrypted(
+    session_id: str,
+    _: UserRecord = Depends(require_permission(Permission.DECRYPT)),
+):
     path = DATA_DIR / f"{session_id}_decrypted.zip"
     if not path.exists():
         raise HTTPException(404)
@@ -483,3 +822,44 @@ async def api_info():
         ],
         "curve": "BLS12-381",
     }
+
+
+def _pick_port(candidates: tuple[int, ...] = (8000, 8080, 8765, 8888, 9000)) -> int:
+    import socket
+
+    for port in candidates:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def run() -> None:
+    import webbrowser
+    from threading import Timer
+
+    import uvicorn
+
+    host = "127.0.0.1"
+    port = _pick_port()
+    url = f"http://{host}:{port}/login"
+
+    print("\n  =========================================")
+    print("  Batch Encryption File System")
+    print(f"  Truy cap: {url}")
+    print("  Dung Ctrl+C de tat server")
+    print("  =========================================\n")
+
+    Timer(1.0, lambda: webbrowser.open(url)).start()
+    # reload=False: on dinh hon tren Windows, tranh treo khi chay python app/main.py
+    uvicorn.run(app, host=host, port=port, reload=False)
+
+
+if __name__ == "__main__":
+    run()

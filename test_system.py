@@ -161,7 +161,7 @@ def test_api(base: str = "http://127.0.0.1:8000") -> None:
             continue
 
     if not ok_base:
-        check("Server đang chạy", "API", False, "Chạy: python main.py rồi test lại")
+        check("Server đang chạy", "API", False, "Chạy: python -m app.main rồi test lại")
         return
 
     check("Server đang chạy", "API", True, ok_base)
