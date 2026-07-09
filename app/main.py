@@ -27,10 +27,12 @@ from app.auth.models import Role, UserRecord
 from app.auth.rbac import Permission
 from app.auth.routes import router as auth_router
 from app.keys.routes import router as keys_router
+from app.file_secrets import save_file_secrets
 from app.requests.database import init_requests_db
 from app.requests.routes import router as requests_router
 from app.storage import audit as audit_db
 from app.storage import batches as batch_db
+from app.storage.crypto_profiles import init_crypto_profiles_schema
 from app.storage.schema import init_storage_schema
 from app.websocket_hub import hub, user_id_from_token
 from core.batch_encryption import BEKeys, pre_dec
@@ -45,6 +47,9 @@ from core.file_crypto import (
     batch_encrypt_files,
     compute_sbk_from_secret,
     load_package_json,
+    per_file_encrypt_be,
+    per_file_encrypt_bte,
+    per_file_encrypt_bte_profile,
     threshold_decrypt_files,
     threshold_decrypt_from_shares,
 )
@@ -54,6 +59,8 @@ app = FastAPI(title="Batch Encryption File System", version="2.0.0")
 STATIC_DIR = Path(__file__).parent / "static"
 DATA_DIR = Path(__file__).parent.parent / "data"
 DATA_DIR.mkdir(exist_ok=True)
+PACKAGES_DIR = DATA_DIR / "packages"
+PACKAGES_DIR.mkdir(exist_ok=True)
 
 app.add_middleware(JWTAuthMiddleware)
 app.include_router(auth_router)
@@ -68,6 +75,7 @@ async def on_startup() -> None:
     init_db()
     init_requests_db()
     init_storage_schema()
+    init_crypto_profiles_schema()
     seed_default_accounts()
 
 from fastapi.staticfiles import StaticFiles
@@ -291,80 +299,147 @@ async def api_check_session(
     }
 
 
+@app.get("/api/crypto/options")
+async def list_crypto_encrypt_options(
+    _: UserRecord = Depends(require_permission(Permission.ENCRYPT)),
+):
+    """Tùy chọn mã hóa: BE (không cần profile) và danh sách BTE profile sẵn sàng."""
+    from app.storage import crypto_profiles as cp_db
+
+    be_ell_max = 32
+    all_profiles = cp_db.list_profiles(ready_only=False)
+    ready = [p for p in all_profiles if p.msk_wiped]
+    pending = []
+    for p in all_profiles:
+        if p.msk_wiped:
+            continue
+        pending.append(
+            {
+                "id": p.id,
+                "label": p.label or p.id,
+                "n": p.n,
+                "t": p.t,
+                "shares_assigned": cp_db.count_profile_shares(p.id),
+                "msk_wiped": False,
+            }
+        )
+    return {
+        "be": {
+            "mode": "be",
+            "label": "Batch Encryption (BE)",
+            "ell_max": be_ell_max,
+            "description": "Mã hóa lô — Admin tạo sbk khi giải mã",
+        },
+        "bte_profiles": [p.to_public_dict() for p in ready],
+        "bte_pending": pending,
+    }
+
+
+@app.get("/api/crypto/profiles")
+async def list_ready_crypto_profiles(
+    _: UserRecord = Depends(require_permission(Permission.ENCRYPT)),
+):
+    """User: danh sách profile BTE sẵn sàng (MSK đã xóa)."""
+    from app.storage.crypto_profiles import list_profiles
+
+    return {
+        "profiles": [p.to_public_dict() for p in list_profiles(ready_only=True)],
+    }
+
+
 @app.post("/api/encrypt")
 async def api_encrypt(
-    session_id: str = Form(...),
+    mode: str = Form("bte"),
+    profile_id: str | None = Form(None),
     files: list[UploadFile] = File(...),
     user: UserRecord = Depends(require_permission(Permission.ENCRYPT)),
 ):
-    sid = session_id.strip()
-    sess = restore_session(sid)
-    if not sess:
-        raise HTTPException(404, "Session không tồn tại — nhờ Admin tạo session mới")
+    enc_mode = (mode or "bte").strip().lower()
+    if enc_mode not in ("be", "bte"):
+        raise HTTPException(400, "Chế độ mã hóa phải là be hoặc bte")
 
     file_data: list[tuple[str, bytes]] = []
     for f in files:
         content = await f.read()
         file_data.append((f.filename or "file.bin", content))
 
-    if len(file_data) > sess.get("public", {}).get("ell", sess.get("secret", {}).get("ell", 8)):
-        raise HTTPException(400, "Số file vượt quá batch size")
+    if not file_data:
+        raise HTTPException(400, "Chọn ít nhất 1 file")
 
-    if sess["mode"] == "bte":
-        sec_data = sess["secret"]
-        ek_sec = BEKeys.from_dict(sec_data["ek"])
-        parties = [BTEPartyKey.from_dict(p) for p in sec_data["parties"]]
-        pub_dict = sess["public"]
-        pub = BTEPublic(
-            ell=pub_dict["ell"],
-            n=pub_dict["n"],
-            t=pub_dict["t"],
-            ek=BEKeys.from_dict(pub_dict["ek"]),
-            vk=pub_dict["vk"],
-        )
-        entries = []
-        for name, data in file_data:
-            aes_ct, wrap, _ = _encrypt_file_payload(data)
-            ct = bte_encrypt(pub.ek, _wrap_to_gt(wrap))
-            entries.append(
-                EncryptedFileEntry(
-                    filename=name,
-                    aes_ciphertext=base64.b64encode(aes_ct).decode(),
-                    be_ciphertext=ct.to_dict(),
-                )
-            )
-        pkg = BatchFilePackage(
-            version=1,
-            mode="bte",
-            ell=pub.ell,
-            public_keys={"ek": pub.ek.to_dict(), "n": pub.n, "t": pub.t, "vk": pub.vk},
-            files=entries,
-            threshold_meta={"n": pub.n, "t": pub.t},
-        )
-    else:
-        ek_pub = BEKeys.from_dict(sess["public"])
-        ek_sec = BEKeys.from_dict(sess["secret"])
-        pkg, _ = batch_encrypt_files(file_data, ell=ek_pub.ell, ek_pub=ek_pub, ek_sec=ek_sec)
+    be_ell_max = 32
 
+    if enc_mode == "be":
+        if len(file_data) > be_ell_max:
+            raise HTTPException(400, f"Tối đa {be_ell_max} file mỗi lô")
+        pkg, file_secrets = per_file_encrypt_be(file_data)
+        package_id = f"PKG-{os.urandom(4).hex().upper()}"
+        save_file_secrets(package_id, pkg.mode, file_secrets)
+        pkg_path = PACKAGES_DIR / f"{package_id}.json"
+        pkg_dict = pkg.to_dict()
+        pkg_dict["package_ref"] = package_id
+        pkg_path.write_text(json.dumps(pkg_dict, indent=2), encoding="utf-8")
+        batch_db.register_batch(
+            session_id=package_id,
+            owner_id=user.id,
+            mode=pkg.mode,
+            ell=pkg.ell,
+            package_path=pkg_path,
+            file_count=len(file_data),
+        )
+        audit_db.log_audit(
+            "crypto.encrypt",
+            actor_id=user.id,
+            actor_username=user.username,
+            actor_role=user.role.value,
+            target_type="encrypted_batch",
+            target_id=package_id,
+            details={
+                "file_count": len(file_data),
+                "mode": "be",
+                "filenames": [n for n, _ in file_data],
+            },
+        )
+        return {
+            "ok": True,
+            "package_id": package_id,
+            "mode": "be",
+            "files_encrypted": len(file_data),
+            "package": pkg.to_dict(),
+            "download_url": f"/api/download/package/{package_id}",
+        }
+
+    from app.storage.crypto_profiles import get_profile
+
+    pid = (profile_id or "").strip()
+    if not pid:
+        raise HTTPException(400, "BTE cần chọn profile")
+    profile = get_profile(pid)
+    if not profile:
+        raise HTTPException(404, "Profile không tồn tại")
+    if not profile.msk_wiped:
+        raise HTTPException(
+            400,
+            "Profile chưa sẵn sàng — liên hệ Admin để hoàn tất thiết lập BTE",
+        )
+    if len(file_data) > profile.ell_max:
+        raise HTTPException(400, f"Tối đa {profile.ell_max} file mỗi lô")
+
+    pkg = per_file_encrypt_bte_profile(file_data, profile.public, profile.id)
+    package_id = f"PKG-{os.urandom(4).hex().upper()}"
+    pkg_path = PACKAGES_DIR / f"{package_id}.json"
     pkg_dict = pkg.to_dict()
-    pkg_dict["session_id"] = sid
-    pkg_path = DATA_DIR / f"{sid}_encrypted.json"
+    pkg_dict["package_ref"] = package_id
     pkg_path.write_text(json.dumps(pkg_dict, indent=2), encoding="utf-8")
-    sess["package_path"] = str(pkg_path)
-    _persist_session(sid, sess)
 
-    ell_val = pkg.ell
-    n_par = pkg.public_keys.get("n") if pkg.mode == "bte" else None
-    t_thr = pkg.public_keys.get("t") if pkg.mode == "bte" else None
     batch_db.register_batch(
-        session_id=sid,
+        session_id=package_id,
         owner_id=user.id,
         mode=pkg.mode,
-        ell=ell_val,
+        ell=pkg.ell,
         package_path=pkg_path,
         file_count=len(file_data),
-        n_parties=n_par,
-        t_threshold=t_thr,
+        n_parties=profile.n,
+        t_threshold=profile.t,
     )
     audit_db.log_audit(
         "crypto.encrypt",
@@ -372,19 +447,23 @@ async def api_encrypt(
         actor_username=user.username,
         actor_role=user.role.value,
         target_type="encrypted_batch",
-        target_id=sid,
+        target_id=package_id,
         details={
             "file_count": len(file_data),
             "mode": pkg.mode,
+            "profile_id": profile.id,
             "filenames": [n for n, _ in file_data],
         },
     )
 
     return {
         "ok": True,
+        "package_id": package_id,
+        "mode": "bte",
+        "profile_id": profile.id,
         "files_encrypted": len(file_data),
         "package": pkg.to_dict(),
-        "download_url": f"/api/download/{sid}",
+        "download_url": f"/api/download/package/{package_id}",
     }
 
 
@@ -779,6 +858,19 @@ async def api_decrypt_bte_manual(
         "files": [{"name": n, "size": len(d)} for n, d in decrypted],
         "download_url": f"/api/download-manual/{out_id}",
     }
+
+
+@app.get("/api/download/package/{package_id}")
+async def download_encrypted_package(
+    package_id: str,
+    _: UserRecord = Depends(require_permission(Permission.ENCRYPT)),
+):
+    path = PACKAGES_DIR / f"{package_id.strip()}.json"
+    if not path.is_file():
+        path = DATA_DIR / f"{package_id.strip()}_encrypted.json"
+    if not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, filename="encrypted_batch.json")
 
 
 @app.get("/api/download/{session_id}")

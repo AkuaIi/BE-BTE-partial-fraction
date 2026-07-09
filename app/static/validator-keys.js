@@ -8,9 +8,21 @@ function b64ToBytes(b64) {
   return out;
 }
 
+function bytesToB64(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
 function pemToArrayBuffer(pem) {
   const b64 = pem.replace(/-----[^-]+-----/g, "").replace(/\s/g, "");
   return b64ToBytes(b64).buffer;
+}
+
+function derToPem(der, label) {
+  const b64 = bytesToB64(new Uint8Array(der));
+  const lines = b64.match(/.{1,64}/g) || [];
+  return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
 }
 
 async function importPrivateKeyPem(pem) {
@@ -73,43 +85,75 @@ async function readApiJson(res, fallback) {
   return data;
 }
 
-async function ensureValidatorPrivateKey(apiFetch) {
+async function checkValidationKeyRegistered(apiFetch) {
+  const res = await apiFetch("/api/keys/validation/me");
+  const data = await readApiJson(res, "Không kiểm tra được validation key");
+  return Boolean(data.has_key);
+}
+
+async function ensureValidatorPrivateKey(apiFetch, currentUsername) {
   let pem = getStoredValidatorPrivateKey();
   if (pem) return pem;
-  const res = await apiFetch("/api/keys/validation/demo-private");
+
+  const res = await apiFetch("/api/keys/validation/private");
   const data = await readApiJson(
     res,
-    "Chưa có validation private key — đăng ký public key trước"
+    "Chưa có validation private key — nhờ Admin tạo lại validation key cho tài khoản này"
   );
   pem = data.private_key_pem;
   storeValidatorPrivateKey(pem);
   return pem;
 }
 
-async function approveRequestWithDelivery(apiFetch, requestId, sessionId) {
-  let privatePem = await ensureValidatorPrivateKey(apiFetch);
+async function loadPartyKeyForRequest(apiFetch, requestId, profileId, sessionId, currentUsername) {
+  let privatePem = await ensureValidatorPrivateKey(apiFetch, currentUsername);
+  let partyKey;
+
+  if (profileId) {
+    const detRes = await apiFetch(`/api/keys/profile-shares/${encodeURIComponent(profileId)}`);
+    const detData = await readApiJson(detRes, "Không tải được mảnh profile cố định");
+    try {
+      partyKey = await unsealDelivery(privatePem, detData.encrypted_payload);
+    } catch (err) {
+      clearStoredValidatorPrivateKey();
+      privatePem = await ensureValidatorPrivateKey(apiFetch, currentUsername);
+      partyKey = await unsealDelivery(privatePem, detData.encrypted_payload);
+    }
+    return partyKey;
+  }
+
   const listRes = await apiFetch("/api/keys/deliveries");
   const listData = await readApiJson(listRes, "Không tải được share delivery");
   const deliveryMeta = (listData.deliveries || []).find(
     (d) => d.request_id === requestId || (!d.request_id && d.session_id === sessionId)
   );
-  if (!deliveryMeta) throw new Error("Chưa có share delivery cho session này — nhờ admin cấp phát");
+  if (!deliveryMeta) throw new Error("Chưa có share delivery — nhờ admin cấp phát (legacy)");
   const detRes = await apiFetch(`/api/keys/deliveries/${deliveryMeta.id}`);
   const detData = await readApiJson(detRes, "Không tải được nội dung share delivery");
-  let partyKey;
   try {
     partyKey = await unsealDelivery(privatePem, detData.delivery.encrypted_payload);
   } catch (err) {
     clearStoredValidatorPrivateKey();
     try {
-      privatePem = await ensureValidatorPrivateKey(apiFetch);
+      privatePem = await ensureValidatorPrivateKey(apiFetch, currentUsername);
       partyKey = await unsealDelivery(privatePem, detData.delivery.encrypted_payload);
     } catch {
       throw new Error(
-        "Không giải mã được share delivery — validation private key không khớp public key đã đăng ký. Hãy đăng nhập Admin cấp lại share cho Validator."
+        "Không giải mã được share — validation private key không khớp public key đã đăng ký."
       );
     }
   }
+  return partyKey;
+}
+
+async function approveRequestWithDelivery(apiFetch, requestId, sessionId, profileId, currentUsername) {
+  const partyKey = await loadPartyKeyForRequest(
+    apiFetch,
+    requestId,
+    profileId,
+    sessionId,
+    currentUsername
+  );
   const res = await apiFetch(`/api/requests/${requestId}/approve`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -121,7 +165,10 @@ async function approveRequestWithDelivery(apiFetch, requestId, sessionId) {
 window.validatorKeys = {
   ensureValidatorPrivateKey,
   approveRequestWithDelivery,
+  loadPartyKeyForRequest,
   getStoredValidatorPrivateKey,
   storeValidatorPrivateKey,
   clearStoredValidatorPrivateKey,
+  checkValidationKeyRegistered,
+  importPrivateKeyPem,
 };

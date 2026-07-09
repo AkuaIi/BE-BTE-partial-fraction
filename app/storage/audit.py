@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from app.storage.audit_format import format_audit_log_vi
 from app.storage.connection import connect
 
 
@@ -62,5 +63,9 @@ def list_audit_logs(limit: int = 200, offset: int = 0) -> list[dict]:
             d["details"] = json.loads(d.pop("details_json") or "{}")
         except json.JSONDecodeError:
             d["details"] = {}
+        fmt = format_audit_log_vi(d)
+        d["action_label"] = fmt["action_label"]
+        d["summary"] = fmt["summary"]
+        d["summary_extra"] = fmt["extra"]
         out.append(d)
     return out

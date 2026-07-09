@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
-from app.security.envelope import public_key_fingerprint
+from app.security.envelope import public_key_fingerprint, generate_rsa_keypair
 from app.storage.connection import connect
+
+_PRIVATE_KEY_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "validator_private_keys"
 
 
 def _now() -> str:
@@ -75,6 +78,55 @@ def get_validation_key(user_id: int) -> Optional[ValidationKey]:
             (user_id,),
         ).fetchone()
     return _row(row) if row else None
+
+
+def _private_key_path(user_id: int) -> Path:
+    return _PRIVATE_KEY_DIR / f"{user_id}.pem"
+
+
+def save_validator_private_key(user_id: int, private_pem: str) -> None:
+    _PRIVATE_KEY_DIR.mkdir(parents=True, exist_ok=True)
+    _private_key_path(user_id).write_text(private_pem, encoding="utf-8")
+
+
+def get_validator_private_key(user_id: int) -> Optional[str]:
+    path = _private_key_path(user_id)
+    if path.is_file():
+        return path.read_text(encoding="utf-8")
+    return None
+
+
+def provision_validator_keypair(user_id: int) -> tuple[ValidationKey, str]:
+    """Sinh cặp RSA, đăng ký public key, lưu private PEM cho demo validator flow."""
+    public_pem, private_pem = generate_rsa_keypair()
+    vk = upsert_validation_key(user_id, public_pem)
+    save_validator_private_key(user_id, private_pem)
+    return vk, private_pem
+
+
+def count_validator_profile_shares(validator_id: int) -> int:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM validator_profile_shares WHERE validator_id = ?",
+            (validator_id,),
+        ).fetchone()
+    return int(row["c"])
+
+
+def revoke_validator_key(user_id: int) -> bool:
+    if count_validator_profile_shares(user_id) > 0:
+        raise ValueError(
+            "Validator đang giữ mảnh BTE — thu hồi mảnh trước khi thu hồi validation key"
+        )
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM validation_keys WHERE user_id = ?", (user_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            return False
+    path = _private_key_path(user_id)
+    if path.is_file():
+        path.unlink()
+    return True
 
 
 def list_validator_keys() -> list[ValidationKey]:

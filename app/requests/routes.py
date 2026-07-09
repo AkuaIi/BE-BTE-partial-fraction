@@ -14,7 +14,20 @@ from app.auth.database import get_user_by_id
 from app.auth.deps import get_current_user, require_permission
 from app.auth.models import Role, UserRecord
 from app.auth.rbac import Permission
-from app.pipeline.auto_decrypt import notify_validators_new_request, try_auto_decrypt
+from app.decrypt_helpers import (
+    fulfill_be_sbk,
+    parse_selected_files_arg,
+    prepare_bte_request_shares,
+    request_targets,
+    run_request_decrypt,
+    submit_bte_shares,
+    submit_prepared_bte_shares,
+)
+from app.pipeline.auto_decrypt import (
+    notify_admins_robust_blame,
+    notify_validators_new_request,
+    try_auto_decrypt,
+)
 from app.package_resolver import resolve_encrypted_package_path, resolve_session_secret
 from app.requests import database as rdb
 from app.storage import audit as audit_db
@@ -22,13 +35,11 @@ from app.storage import batches as batch_db
 from app.storage import notifications as notify_db
 from app.storage import share_deliveries as delivery_db
 from app.websocket_hub import hub
-from core.batch_encryption import BEKeys, pre_dec
 from core.batch_threshold import BTEPartyKey
 from core.file_crypto import (
     BatchFilePackage,
-    all_batch_ciphertexts,
-    batch_decrypt_files,
-    threshold_decrypt_from_shares,
+    file_indices,
+    is_per_file_package,
 )
 
 router = APIRouter(prefix="/api/requests", tags=["requests"])
@@ -41,6 +52,15 @@ class CreateRequestBody(BaseModel):
 
 class ApproveRequestBody(BaseModel):
     party_key_json: Optional[str] = None
+
+
+class ShareFileItem(BaseModel):
+    file_index: int
+    share: str = Field(min_length=8)
+
+
+class ShareSubmitBody(BaseModel):
+    files: list[ShareFileItem] = Field(default_factory=list)
 
 
 class CloseRequestBody(BaseModel):
@@ -78,10 +98,28 @@ def _party_from_user_or_body(
 
 def _request_public(req: rdb.DecryptRequest, viewer: UserRecord | None = None) -> dict:
     d = req.to_dict(share_count=rdb.count_shares(req.id))
+    d["validator_approval_count"] = rdb.count_validator_approvals(req.id)
+    d["share_pool"] = rdb.share_pool_summary(req.id)
     d["shares"] = rdb.list_shares(req.id)
     owner = get_user_by_id(req.user_id)
     d["owner_username"] = owner.username if owner else None
     d["project_code"] = req.request_code
+    try:
+        pkg = _load_pkg(req)
+        d["package_files"] = [
+            {
+                "index": f.index if f.index is not None else i + 1,
+                "file_id": f.file_id or f"f{i + 1}",
+                "filename": f.filename,
+            }
+            for i, f in enumerate(pkg.files)
+        ]
+        d["encryption_model"] = pkg.encryption_model
+        d["profile_id"] = pkg.profile_id
+        if not d.get("selected_files"):
+            d["selected_files"] = request_targets(req, pkg)
+    except HTTPException:
+        d["package_files"] = []
     return d
 
 
@@ -116,16 +154,28 @@ async def _create_request_from_package(
     raw: bytes,
     session_id: str | None,
     note: str | None,
+    selected_files: list[int] | None = None,
 ) -> rdb.DecryptRequest:
     pkg, data = _parse_package_bytes(raw)
-    sid = (session_id or data.get("session_id") or "").strip()
+    profile_id = (data.get("profile_id") or "").strip()
+    sid = (
+        (session_id or "").strip()
+        or (data.get("package_ref") or "").strip()
+        or (data.get("session_id") or "").strip()
+        or profile_id
+    )
     if not sid:
         raise HTTPException(
             400,
-            "Thiếu session_id — nhập Session ID hoặc dùng gói đã tải từ hệ thống (có gắn session_id)",
+            "Gói mã hóa không hợp lệ — thiếu profile_id (tải lại gói từ hệ thống)",
         )
-    t_req = pkg.public_keys.get("t") if pkg.mode == "bte" else None
-    n_par = pkg.public_keys.get("n") if pkg.mode == "bte" else None
+    indices = file_indices(pkg)
+    picked = selected_files if selected_files else indices
+    for x in picked:
+        if int(x) not in indices:
+            raise HTTPException(400, f"File #{x} không có trong gói")
+    t_req = (pkg.public_keys.get("t") or pkg.threshold_meta.get("t") if pkg.threshold_meta else None) if pkg.mode == "bte" else None
+    n_par = (pkg.public_keys.get("n") or pkg.threshold_meta.get("n") if pkg.threshold_meta else None) if pkg.mode == "bte" else None
     with tempfile.NamedTemporaryFile(delete=False, suffix=".json") as tmp:
         tmp.write(raw)
         tmp_path = Path(tmp.name)
@@ -134,10 +184,11 @@ async def _create_request_from_package(
             user_id=user.id,
             mode=pkg.mode,
             package_src=tmp_path,
-            session_id=sid,
+            session_id=profile_id or sid,
             t_required=t_req,
             n_parties=n_par,
             note=note,
+            selected_files=picked,
         )
     finally:
         tmp_path.unlink(missing_ok=True)
@@ -147,7 +198,14 @@ async def _create_request_from_package(
         "decrypt.request_created",
         "decrypt_request",
         str(req.id),
-        {"request_code": req.request_code, "mode": pkg.mode, "session_id": sid, "via": "upload"},
+        {
+            "request_code": req.request_code,
+            "mode": pkg.mode,
+            "profile_id": profile_id or sid,
+            "via": "upload",
+            "selected_files": picked,
+            "file_count": len(picked),
+        },
     )
 
     try:
@@ -215,13 +273,16 @@ async def submit_decrypt_request(
     encrypted_package: UploadFile = File(...),
     session_id: Optional[str] = Form(None),
     note: Optional[str] = Form(None),
+    selected_files: Optional[str] = Form(None),
     user: UserRecord = Depends(require_permission(Permission.ENCRYPT)),
 ):
     """User upload gói mã hóa đã tải về trước đó → gửi yêu cầu giải mã."""
     raw = await encrypted_package.read()
     if not raw:
         raise HTTPException(400, "File trống")
-    req = await _create_request_from_package(user, raw, session_id, note)
+    pkg, _ = _parse_package_bytes(raw)
+    picked = parse_selected_files_arg(selected_files, pkg)
+    req = await _create_request_from_package(user, raw, session_id, note, selected_files=picked)
     return {"ok": True, "request": _request_public(req)}
 
 
@@ -229,7 +290,7 @@ async def submit_decrypt_request(
 async def purge_all_requests(
     user: UserRecord = Depends(require_permission(Permission.MANAGE_USERS)),
 ):
-    """Admin: xóa toàn bộ yêu cầu giải mã (dọn demo)."""
+    """Admin: xóa toàn bộ yêu cầu giải mã."""
     count = rdb.purge_all_requests()
     await _audit_actor(
         user,
@@ -401,13 +462,8 @@ async def fulfill_be_request(
         raise HTTPException(403, "Validator không xử lý BE sbk")
     if not req.session_id:
         raise HTTPException(400, "Yêu cầu thiếu session_id")
-    secret = resolve_session_secret(req.session_id)
     pkg = _load_pkg(req)
-    sk = BEKeys.from_dict(secret)
-    cts = all_batch_ciphertexts(pkg)
-    sbk = pre_dec(sk, cts)
-    if not sbk:
-        raise HTTPException(400, "PreDec thất bại")
+    sbk = fulfill_be_sbk(req, pkg)
     rdb.set_sbk(request_id, sbk)
     await _audit_actor(
         user,
@@ -429,71 +485,177 @@ async def _submit_validator_share(
     user: UserRecord,
     party_key_json: Optional[str],
     via: str,
+    prepared_files: list[dict] | None = None,
 ) -> dict:
-    from core.batch_threshold import pre_dec_share
+    from app.decrypt_helpers import parse_party_keys, load_profile_party_key_server
 
     req = rdb.get_request_by_id(request_id)
     if not req or req.mode != "bte":
         raise HTTPException(400, "Chỉ BTE mới nộp share")
+    if req.status == "completed":
+        raise HTTPException(
+            400,
+            "Yêu cầu đã giải mã xong — đủ khóa chính hợp lệ nên không cần khóa dự phòng nữa. "
+            "Khóa dự phòng chỉ dùng khi giải mã thất bại (robust loại party vi phạm).",
+        )
     _ensure_request_active(req)
     if user.role != Role.VALIDATOR:
         raise HTTPException(403, "Chỉ validator")
-    if rdb.has_share_from_validator(request_id, user.id):
-        raise HTTPException(400, "Bạn đã phê duyệt yêu cầu này")
 
     if not req.session_id:
-        raise HTTPException(400, "Yêu cầu thiếu session_id")
-    delivery = delivery_db.get_delivery_for_validator(req.session_id, user.id, request_id=req.id)
-    if not delivery:
-        raise HTTPException(400, "Chưa được Admin cấp BTE share cho project này")
+        raise HTTPException(400, "Yêu cầu thiếu profile_id")
 
-    party = _party_from_user_or_body(user, party_key_json)
     pkg = _load_pkg(req)
-    ek_sum = BEKeys.from_dict(pkg.public_keys["ek"]).ek_sum
-    cts = all_batch_ciphertexts(pkg)
-    share = pre_dec_share(ek_sum, party, cts)
-    if not share:
-        raise HTTPException(400, "Không tạo được share")
+    profile_id = pkg.profile_id
+    if profile_id:
+        from app.storage import crypto_profiles as cp_db
 
-    rdb.add_share(request_id, party.party_id, user.id, share)
-    rdb.recompute_bte_status(req)
+        if not cp_db.get_validator_profile_share(profile_id, user.id):
+            raise HTTPException(400, "Bạn chưa được cấp mảnh BTE cố định cho profile này")
+    elif req.session_id:
+        delivery = delivery_db.get_delivery_for_validator(req.session_id, user.id, request_id=req.id)
+        if not delivery:
+            raise HTTPException(400, "Chưa được Admin cấp BTE share cho project này")
+    else:
+        raise HTTPException(400, "Yêu cầu thiếu profile_id")
+
+    targets = request_targets(req, pkg)
+    if all(rdb.has_share_from_validator(request_id, user.id, fi) for fi in targets):
+        raise HTTPException(400, "Bạn đã gửi khóa cho các file trong yêu cầu này")
+
+    pool_tier = "primary"
+    if prepared_files is not None:
+        party, pool_tier = submit_prepared_bte_shares(
+            req,
+            pkg,
+            user.id,
+            prepared_files,
+            profile_id=profile_id,
+            party_key_json=party_key_json,
+            user_party_json=user.party_key_json,
+        )
+    else:
+        if profile_id:
+            party_payload = load_profile_party_key_server(profile_id, user.id)
+        else:
+            party_payload = parse_party_keys(party_key_json, user.party_key_json)
+        if isinstance(party_payload, BTEPartyKey):
+            if user.party_id and party_payload.party_id != user.party_id:
+                raise HTTPException(400, "party_key không khớp party_id")
+            party = party_payload
+        else:
+            raise HTTPException(400, "Party key không hợp lệ")
+        pool_tier = submit_bte_shares(req, pkg, user.id, party_payload)
+    rdb.recompute_bte_status(req, targets if is_per_file_package(pkg) else None)
     req = rdb.get_request_by_id(request_id)
     assert req
 
-    if req.session_id:
+    if req.session_id and not profile_id:
         delivery = delivery_db.get_delivery_for_validator(req.session_id, user.id, request_id=req.id)
         if delivery:
             delivery_db.mark_delivery_delivered(delivery.id)
 
+    party_id = party.party_id if isinstance(party, BTEPartyKey) else (user.party_id or 0)
+    pool = rdb.share_pool_summary(request_id)
     await _audit_actor(
         user,
-        "decrypt.validator_approved",
+        "decrypt.validator_share_sent",
         "decrypt_request",
         str(request_id),
         {
             "request_code": req.request_code,
-            "party_id": party.party_id,
+            "party_id": party_id,
             "via": via,
+            "files": targets,
+            "pool_tier": pool_tier,
+            "share_pool": pool,
         },
     )
 
+    tier_msg = (
+        "vào hàng dự phòng"
+        if pool_tier == "spare"
+        else "vào nhóm chính"
+    )
     notify_db.create_notification(
         req.user_id,
         "share_received",
-        "Validator đã phê duyệt",
-        f"Party {party.party_id} đã nộp share cho {req.request_code}.",
-        {"request_id": request_id, "party_id": party.party_id},
+        "Validator đã gửi khóa PreDec",
+        f"Party {party_id} đã gửi khóa {tier_msg} cho {req.request_code}.",
+        {"request_id": request_id, "party_id": party_id, "pool_tier": pool_tier},
     )
     await hub.send_to_user(
         req.user_id,
         "share_received",
-        {"request_id": request_id, "party_id": party.party_id},
+        {"request_id": request_id, "party_id": party_id, "pool_tier": pool_tier},
     )
 
     await try_auto_decrypt(request_id)
     req = rdb.get_request_by_id(request_id)
     assert req
-    return {"ok": True, "request": _request_public(req)}
+    return {
+        "ok": True,
+        "pool_tier": pool_tier,
+        "share_pool": pool,
+        "request": _request_public(req),
+    }
+
+
+@router.post("/{request_id}/prepare-share")
+async def prepare_share(
+    request_id: int,
+    user: UserRecord = Depends(require_permission(Permission.PREDEC)),
+):
+    """Validator tạo khóa PreDec cho yêu cầu (chưa gửi lên hệ thống)."""
+    req = rdb.get_request_by_id(request_id)
+    if not req or req.mode != "bte":
+        raise HTTPException(400, "Chỉ BTE")
+    if req.status == "completed":
+        raise HTTPException(
+            400,
+            "Yêu cầu đã giải mã xong — đủ khóa chính hợp lệ nên không cần khóa dự phòng nữa. "
+            "Khóa dự phòng chỉ dùng khi giải mã thất bại (robust loại party vi phạm).",
+        )
+    _ensure_request_active(req)
+    if user.role != Role.VALIDATOR:
+        raise HTTPException(403, "Chỉ validator")
+    pkg = _load_pkg(req)
+    profile_id = pkg.profile_id
+    if profile_id:
+        from app.storage import crypto_profiles as cp_db
+
+        if not cp_db.get_validator_profile_share(profile_id, user.id):
+            raise HTTPException(400, "Chưa có mảnh profile")
+    targets = request_targets(req, pkg)
+    if all(rdb.has_share_from_validator(request_id, user.id, fi) for fi in targets):
+        raise HTTPException(400, "Bạn đã gửi khóa cho yêu cầu này")
+    payload = prepare_bte_request_shares(
+        req,
+        pkg,
+        user.id,
+        profile_id=profile_id,
+        user_party_json=user.party_key_json,
+    )
+    t_need = req.t_required or 1
+    predicted_tier = rdb.resolve_pool_tier(request_id, user.id, t_need)
+    payload["pool_tier"] = predicted_tier
+    payload["share_pool"] = rdb.share_pool_summary(request_id)
+    if predicted_tier == "spare":
+        payload["hint"] = (
+            "Đủ validator chính — khóa này sẽ vào hàng dự phòng (dùng khi robust phát hiện party lỗi)."
+        )
+    await _audit_actor(
+        user,
+        "decrypt.validator_share_prepared",
+        "decrypt_request",
+        str(request_id),
+        {
+            "request_code": req.request_code,
+            "party_id": payload["party_id"],
+            "files": targets,
+        },
+    )
+    return {"ok": True, **payload}
 
 
 @router.post("/{request_id}/approve")
@@ -509,9 +671,15 @@ async def approve_request(
 @router.post("/{request_id}/submit-share")
 async def submit_share(
     request_id: int,
+    body: ShareSubmitBody | None = None,
     user: UserRecord = Depends(require_permission(Permission.PREDEC)),
 ):
-    return await _submit_validator_share(request_id, user, None, via="submit-share")
+    prepared = None
+    if body and body.files:
+        prepared = [{"file_index": f.file_index, "share": f.share} for f in body.files]
+    return await _submit_validator_share(
+        request_id, user, None, via="submit-share", prepared_files=prepared
+    )
 
 
 @router.post("/{request_id}/decrypt")
@@ -532,29 +700,41 @@ async def decrypt_request(
         }
     pkg = _load_pkg(req)
     try:
-        if req.mode == "be":
-            if not req.sbk:
-                raise HTTPException(400, "Chưa có sbk — admin cần xử lý yêu cầu trước")
-            decrypted = batch_decrypt_files(pkg, sk=None, sbk=req.sbk)
-        else:
-            shares = rdb.list_shares(req.id)
-            t_need = req.t_required or pkg.public_keys.get("t", 3)
-            if len(shares) < t_need:
-                raise HTTPException(
-                    400,
-                    f"Chưa đủ share (có {len(shares)}, cần t={t_need})",
-                )
-            ids = [s["party_id"] for s in shares]
-            share_strings = [s["share"] for s in shares]
-            decrypted = threshold_decrypt_from_shares(pkg, ids, share_strings)
+        result = run_request_decrypt(req, pkg)
     except HTTPException:
         raise
     except Exception as exc:
+        exc_name = type(exc).__name__
+        if exc_name == "InvalidTag" or "InvalidTag" in str(exc):
+            raise HTTPException(
+                400,
+                "Share phê duyệt không còn hợp lệ — Admin cần cấp lại mảnh validator, "
+                "sau đó nhờ validator phê duyệt lại yêu cầu.",
+            ) from exc
         raise HTTPException(400, str(exc)) from exc
+
+    if result.blamed_parties:
+        await notify_admins_robust_blame(
+            request_id,
+            req.request_code,
+            result.blamed_parties,
+            actor=user,
+            spare_parties_used=result.spare_parties_used,
+            substitutions=result.substitutions,
+        )
+    elif result.spare_parties_used:
+        await notify_admins_robust_blame(
+            request_id,
+            req.request_code,
+            [],
+            actor=user,
+            spare_parties_used=result.spare_parties_used,
+            substitutions=result.substitutions,
+        )
 
     zip_path = Path(req.package_path).parent / f"{req.request_code}_decrypted.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
-        for name, data in decrypted:
+        for name, data in result.files:
             zf.writestr(Path(name).name, data)
     rdb.mark_completed(request_id, str(zip_path))
     await _audit_actor(
@@ -562,15 +742,22 @@ async def decrypt_request(
         "decrypt.completed",
         "decrypt_request",
         str(request_id),
-        {"request_code": req.request_code},
+        {
+            "request_code": req.request_code,
+            "blamed_parties": result.blamed_parties,
+            "spare_parties_used": result.spare_parties_used,
+            "substitutions": result.substitutions,
+        },
     )
     req = rdb.get_request_by_id(request_id)
     assert req
     return {
         "ok": True,
-        "files": [{"name": n, "size": len(d)} for n, d in decrypted],
+        "files": [{"name": n, "size": len(d)} for n, d in result.files],
         "download_url": f"/api/requests/{request_id}/download",
         "request": _request_public(req),
+        "blamed_parties": result.blamed_parties,
+        "spare_parties_used": result.spare_parties_used,
     }
 
 

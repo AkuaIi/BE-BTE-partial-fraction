@@ -812,6 +812,16 @@ label > input[type="file"]::file-selector-button {
   white-space: nowrap;
 }
 
+.validator-share-status-pill.ok {
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #34d399;
+}
+
+.validator-share-status-pill.warn {
+  border-color: rgba(251, 191, 36, 0.5);
+  color: #fbbf24;
+}
+
 .bte-queue-meta {
   font-size: 0.82rem;
   color: var(--muted);
@@ -1199,8 +1209,10 @@ footer em {
 .login-card h2 { margin: 0 0 0.5rem; }
 .login-actions { margin-top: 0.75rem; }
 .label-opt { color: var(--muted); font-weight: 400; font-size: 0.75rem; }
-.demo-block { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }
-.demo-btns { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
+.demo-block,
+.session-block { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+.demo-btns,
+.session-btns { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
 
 .header-user {
   display: flex;
@@ -1343,6 +1355,27 @@ footer em {
 .auth-panel-lead {
   margin: 0 0 1rem;
   font-size: 0.88rem;
+}
+
+.package-file-picker {
+  margin-top: 0.75rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: rgba(8, 10, 18, 0.45);
+}
+
+.package-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.package-file-option {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.9rem;
 }
 
 .btn.full {

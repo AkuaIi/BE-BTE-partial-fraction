@@ -82,6 +82,7 @@ async def list_my_deliveries(user: UserRecord = Depends(get_current_user)):
             row["owner_username"] = owner.username if owner else None
             row["request_note"] = req.note
             row["share_count"] = rdb.count_shares(req.id)
+            row["validator_approval_count"] = rdb.count_validator_approvals(req.id)
             row["t_required"] = req.t_required
             row["n_parties"] = req.n_parties
             row["request_created_at"] = req.created_at
@@ -131,15 +132,136 @@ async def get_delivery_payload(
 
 @router.get("/validation/demo-private")
 async def demo_validator_private(user: UserRecord = Depends(get_current_user)):
-    """Demo: trả private key cho tài khoản validator (chỉ môi trường học tập)."""
+    """Demo: trả private key cho tài khoản validator mặc định (chỉ môi trường học tập)."""
     if user.role != Role.VALIDATOR:
         raise HTTPException(403, "Chỉ validator")
+    if user.username != "validator":
+        raise HTTPException(
+            403,
+            "Tài khoản này dùng validation key riêng — đăng ký hoặc nhập private key trên dashboard",
+        )
     from pathlib import Path
 
     path = Path(__file__).resolve().parent.parent.parent / "data" / "demo_validator_private.pem"
     if not path.exists():
         raise HTTPException(404, "Chưa có demo private key — khởi động lại server")
     return {"private_key_pem": path.read_text(encoding="utf-8")}
+
+
+@router.get("/validation/private")
+async def my_validation_private_key(user: UserRecord = Depends(get_current_user)):
+    """Demo flow: validator lấy private key đã được Admin sinh cho chính tài khoản đó."""
+    if user.role != Role.VALIDATOR:
+        raise HTTPException(403, "Chỉ validator")
+    private_pem = vk_db.get_validator_private_key(user.id)
+    if not private_pem and user.username == "validator":
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parent.parent.parent / "data" / "demo_validator_private.pem"
+        if path.exists():
+            private_pem = path.read_text(encoding="utf-8")
+    if not private_pem:
+        raise HTTPException(404, "Chưa có private key — Admin tạo lại validation key cho validator này")
+    return {"private_key_pem": private_pem}
+
+
+@router.get("/profile-shares")
+async def list_my_profile_shares(user: UserRecord = Depends(get_current_user)):
+    if user.role != Role.VALIDATOR:
+        raise HTTPException(403, "Chỉ validator")
+    from app.storage import crypto_profiles as cp_db
+
+    items = []
+    for row in cp_db.list_validator_profile_shares(user.id):
+        pid = row["profile_id"]
+        stats = rdb.profile_request_stats(pid, user.id)
+        items.append(
+            {
+                "id": row["id"],
+                "profile_id": pid,
+                "party_id": row["party_id"],
+                "label": row.get("label"),
+                "n": row.get("n"),
+                "t": row.get("t"),
+                "ell_max": row.get("ell_max"),
+                "msk_wiped": bool(row.get("msk_wiped")),
+                "created_at": row["created_at"],
+                "has_payload": bool(row.get("encrypted_payload")),
+                "project_stats": stats,
+            }
+        )
+    return {"profile_shares": items}
+
+
+@router.get("/profile-shares/{profile_id}/projects")
+async def list_profile_projects(
+    profile_id: str,
+    user: UserRecord = Depends(get_current_user),
+):
+    """Project (yêu cầu giải mã) của user dưới profile mà validator giữ mảnh."""
+    if user.role != Role.VALIDATOR:
+        raise HTTPException(403, "Chỉ validator")
+    from app.storage import crypto_profiles as cp_db
+
+    pid = profile_id.strip()
+    row = cp_db.get_validator_profile_share(pid, user.id)
+    if not row:
+        raise HTTPException(404, "Bạn không có mảnh cho profile này")
+
+    projects = []
+    for req in rdb.list_bte_requests_for_profile(pid):
+        owner = get_user_by_id(req.user_id)
+        approved_by_me = rdb.has_share_from_validator(req.id, user.id)
+        share_count = rdb.count_shares(req.id)
+        validator_approvals = rdb.count_validator_approvals(req.id)
+        share_pool = rdb.share_pool_summary(req.id)
+        projects.append(
+            {
+                "request_id": req.id,
+                "request_code": req.request_code,
+                "status": req.status,
+                "owner_username": owner.username if owner else None,
+                "note": req.note,
+                "created_at": req.created_at,
+                "t_required": req.t_required,
+                "n_parties": req.n_parties,
+                "share_count": share_count,
+                "validator_approval_count": validator_approvals,
+                "share_pool": share_pool,
+                "approved_by_me": approved_by_me,
+                "profile_id": pid,
+                "can_approve": (
+                    not approved_by_me
+                    and req.status in rdb.ACTIVE_STATUSES
+                ),
+            }
+        )
+    prof = cp_db.get_profile(pid)
+    return {
+        "profile_id": pid,
+        "party_id": row["party_id"],
+        "label": prof.label if prof else pid,
+        "projects": projects,
+    }
+
+
+@router.get("/profile-shares/{profile_id}")
+async def get_profile_share_payload(
+    profile_id: str,
+    user: UserRecord = Depends(get_current_user),
+):
+    if user.role != Role.VALIDATOR:
+        raise HTTPException(403, "Chỉ validator")
+    from app.storage import crypto_profiles as cp_db
+
+    row = cp_db.get_validator_profile_share(profile_id.strip(), user.id)
+    if not row:
+        raise HTTPException(404, "Không tìm thấy mảnh profile")
+    return {
+        "profile_id": profile_id,
+        "party_id": row["party_id"],
+        "encrypted_payload": row["encrypted_payload"],
+    }
 
 
 @router.get("/notifications")

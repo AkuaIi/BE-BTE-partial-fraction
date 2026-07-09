@@ -80,22 +80,11 @@ def _ensure_one(username: str, email: str, password: str, role: Role, party_id: 
 
 
 def seed_default_accounts() -> None:
-    """Luôn đảm bảo 3 tài khoản demo tồn tại (kể cả DB đã có user khác)."""
+    """Đảm bảo tài khoản hệ thống mặc định tồn tại."""
     init_storage_schema()
-    created_before = {u for u, _, _, _, _ in _DEMO_SPECS if get_user_by_username(u)}
     for spec in _DEMO_SPECS:
         _ensure_one(*spec)
     _ensure_validator_validation_key()
-    if not created_before:
-        print(
-            f"\n  [AUTH] Demo accounts ready:"
-            f"\n    admin     / {DEFAULT_ADMIN_PASS}"
-            f"\n    validator / {DEMO_VALIDATOR_PASS}"
-            f"\n    demo      / {DEMO_USER_PASS}"
-        )
-        if _VALIDATOR_PRIV_FILE.exists():
-            print(f"    validator validation private key: {_VALIDATOR_PRIV_FILE}")
-        print()
 
 
 def seed_default_admin() -> None:

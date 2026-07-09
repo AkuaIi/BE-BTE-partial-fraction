@@ -28,17 +28,17 @@
         <div class="role-card">
           <span class="role-card-tag admin">Admin</span>
           <h3>Quản trị hệ thống</h3>
-          <p>Tạo session, cấp BTE share, quản lý mọi tài khoản đăng ký.</p>
+          <p>Thiết lập BTE Profile, cấp mảnh validator, quản lý tài khoản.</p>
         </div>
         <div class="role-card">
           <span class="role-card-tag validator">Validator</span>
           <h3>Giữ mảnh khóa BTE</h3>
-          <p>Phê duyệt project sau khi Admin cấp share.</p>
+          <p>Quản lý mảnh BTE cố định và phê duyệt project từ User.</p>
         </div>
         <div class="role-card">
           <span class="role-card-tag user">User</span>
           <h3>Mã hóa &amp; yêu cầu giải mã</h3>
-          <p>Upload file, tải gói mã hóa, gửi yêu cầu giải mã.</p>
+          <p>Tự chọn lô file, mã hóa và gửi yêu cầu giải mã.</p>
         </div>
       </div>
     </div>
@@ -54,7 +54,7 @@
         <p class="hint auth-panel-lead">Nhập username và mật khẩu đã được cấp hoặc tự đăng ký.</p>
         <form id="form-login" class="form-stack" autocomplete="on">
           <label>Tài khoản
-            <input type="text" id="login-username" name="username" autocomplete="username" required minlength="3" placeholder="vd: demo, admin" />
+            <input type="text" id="login-username" name="username" autocomplete="username" required minlength="3" placeholder="Tên đăng nhập" />
           </label>
           <label>Mật khẩu
             <input type="password" id="login-password" name="password" autocomplete="current-password" required minlength="6" placeholder="••••••" />
@@ -85,9 +85,9 @@
 
       <p class="auth-msg" id="auth-msg" aria-live="polite"></p>
 
-      <div class="demo-block hidden" id="already-logged">
+      <div class="session-block hidden" id="already-logged">
         <p class="hint">Đang đăng nhập: <strong id="logged-as-name"></strong> (<span id="logged-as-role"></span>)</p>
-        <div class="demo-btns">
+        <div class="session-btns">
           <button type="button" class="btn sm primary" id="btn-continue-session">Tiếp tục</button>
           <button type="button" class="btn sm ghost" onclick="logoutAndGoLogin(event)">Đăng xuất</button>
         </div>

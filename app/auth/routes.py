@@ -21,6 +21,7 @@ from app.auth.models import Role, UserPublic, UserRecord
 from app.auth.rbac import Permission
 from app.auth.security import create_access_token, hash_password, verify_password
 from app.storage import audit as audit_db
+from app.storage import validation_keys as vk_db
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -130,13 +131,19 @@ async def me(user: UserRecord = Depends(get_current_user)):
 async def api_list_users(
     _: UserRecord = Depends(require_permission(Permission.MANAGE_USERS)),
 ):
-    return {"users": [u.to_dict() for u in list_users()]}
+    users = []
+    for u in list_users():
+        row = u.to_dict()
+        if u.role == Role.VALIDATOR:
+            row["has_validation_key"] = vk_db.get_validation_key(u.id) is not None
+        users.append(row)
+    return {"users": users}
 
 
 @router.post("/users")
 async def api_create_user(
     body: CreateUserRequest,
-    _: UserRecord = Depends(require_permission(Permission.MANAGE_USERS)),
+    admin: UserRecord = Depends(require_permission(Permission.MANAGE_USERS)),
 ):
     if body.role == Role.ADMIN:
         raise HTTPException(400, "Không tạo thêm admin qua API — dùng seed lần đầu")
